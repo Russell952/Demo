@@ -1,0 +1,268 @@
+/**
+ * Page helpers that only do what a user would do: read the visible page,
+ * optionally sign in with the provided credentials, and gently close cookie
+ * banners (preferring "Reject optional") and email-verification modals
+ * (preferring "Later"). The target app is never modified.
+ */
+import type { Page } from "patchright-core";
+
+export interface PageSnapshot {
+  url: string;
+  title: string;
+  text: string;
+  elements: Array<{
+    selector: string;
+    tag: string;
+    text: string;
+    type?: string;
+    placeholder?: string;
+    ariaLabel?: string;
+    href?: string;
+  }>;
+}
+
+/** Read the visible page: title, visible text, and interactable elements. */
+export async function snapshotPage(page: Page): Promise<PageSnapshot> {
+  return page.evaluate(() => {
+    const isVisible = (el: Element): boolean => {
+      const r = (el as HTMLElement).getBoundingClientRect();
+      const s = window.getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && s.opacity !== "0";
+    };
+    const esc = (v: string): string => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const unique = (sel: string): boolean => {
+      try {
+        return document.querySelectorAll(sel).length === 1;
+      } catch {
+        return false;
+      }
+    };
+    const pathFor = (el: Element): string => {
+      const parts: string[] = [];
+      let cur: Element | null = el;
+      for (let depth = 0; cur && cur !== document.documentElement && depth < 4; depth++) {
+        const tag = cur.tagName.toLowerCase();
+        let idx = 1;
+        let sib: Element | null = cur;
+        while ((sib = sib.previousElementSibling)) {
+          if (sib.tagName === cur.tagName) idx++;
+        }
+        parts.unshift(`${tag}:nth-of-type(${idx})`);
+        cur = cur.parentElement;
+      }
+      return parts.join(" > ");
+    };
+    const selectorFor = (el: Element): string => {
+      const tag = el.tagName.toLowerCase();
+      const id = el.getAttribute("id");
+      if (id && unique(`#${CSS.escape(id)}`)) return `#${CSS.escape(id)}`;
+      const testId = el.getAttribute("data-testid");
+      if (testId) {
+        const sel = `${tag}[data-testid="${esc(testId)}"]`;
+        if (unique(sel)) return sel;
+      }
+      const name = el.getAttribute("name");
+      if (name) {
+        const sel = `${tag}[name="${esc(name)}"]`;
+        if (unique(sel)) return sel;
+      }
+      const aria = el.getAttribute("aria-label");
+      if (aria) {
+        const sel = `${tag}[aria-label="${esc(aria)}"]`;
+        if (unique(sel)) return sel;
+      }
+      if (tag === "input" || tag === "textarea") {
+        const placeholder = el.getAttribute("placeholder");
+        if (placeholder) {
+          const sel = `${tag}[placeholder="${esc(placeholder)}"]`;
+          if (unique(sel)) return sel;
+        }
+        const type = el.getAttribute("type");
+        if (type) {
+          const sel = `${tag}[type="${esc(type)}"]`;
+          if (unique(sel)) return sel;
+        }
+      }
+      const text = ((el as HTMLElement).innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (text && text.length <= 60) {
+        const sel = `text="${esc(text)}"`;
+        try {
+          // Only use a text selector when the text identifies one control.
+          const all = Array.from(document.querySelectorAll("a, button, [role='button'], [role='link']"));
+          const same = all.filter((n) => ((n as HTMLElement).innerText || "").replace(/\s+/g, " ").trim() === text);
+          if (same.length === 1) return sel;
+        } catch {
+          /* fall through to CSS path */
+        }
+      }
+      return pathFor(el);
+    };
+
+    const elements: Array<{
+      selector: string;
+      tag: string;
+      text: string;
+      type?: string;
+      placeholder?: string;
+      ariaLabel?: string;
+      href?: string;
+    }> = [];
+    const nodes = document.querySelectorAll(
+      'a, button, input, select, textarea, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [contenteditable="true"]'
+    );
+    for (const el of Array.from(nodes)) {
+      if (elements.length >= 90) break;
+      if (!isVisible(el)) continue;
+      const tag = el.tagName.toLowerCase();
+      const input = el as HTMLInputElement;
+      const rawText = ((el as HTMLElement).innerText || input.value || "").replace(/\s+/g, " ").trim();
+      const item: {
+        selector: string;
+        tag: string;
+        text: string;
+        type?: string;
+        placeholder?: string;
+        ariaLabel?: string;
+        href?: string;
+      } = {
+        selector: selectorFor(el),
+        tag,
+        text: rawText.slice(0, 60),
+      };
+      if (tag === "input" || tag === "textarea" || tag === "select") {
+        item.type = el.getAttribute("type") || tag;
+        const ph = el.getAttribute("placeholder");
+        if (ph) item.placeholder = ph;
+      }
+      const aria = el.getAttribute("aria-label");
+      if (aria) item.ariaLabel = aria;
+      const href = el.getAttribute("href");
+      if (href) item.href = href.slice(0, 160);
+      elements.push(item);
+    }
+    const bodyText = ((document.body && (document.body as HTMLElement).innerText) || "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, 7000);
+    return {
+      url: location.href,
+      title: document.title,
+      text: bodyText,
+      elements,
+    };
+  }) as Promise<PageSnapshot>;
+}
+
+const cookieRejectRe =
+  /(reject optional|reject all|reject non|decline|only necessary|necessary only|essential only|use necessary|reject|refuse)/i;
+const laterRe =
+  /^(later|maybe later|remind me later|not now|do this later|skip for now|skip|continue later|verify later|later, thanks)$/i;
+const gentleCloseRe = /^(close|dismiss|no thanks|no, thanks|×|x)$/i;
+
+export interface PopupDismissResult {
+  clicked: string[];
+}
+
+/**
+ * Gently close cookie banners and email-verification modals before step 1.
+ * Preference order: reject-optional buttons → "Later" buttons → close/dismiss.
+ * Only visible controls are clicked. Returns the labels that were clicked.
+ */
+export async function dismissPopups(page: Page): Promise<PopupDismissResult> {
+  const clicked: string[] = [];
+  const buttons = page.locator('button, [role="button"], a, input[type="button"], input[type="submit"]');
+  const triedTexts = new Set<string>();
+  for (let round = 0; round < 6; round++) {
+    let count = 0;
+    try {
+      count = Math.min(await buttons.count(), 250);
+    } catch {
+      break;
+    }
+    let clickedThisRound = false;
+    for (let i = 0; i < count; i++) {
+      const b = buttons.nth(i);
+      let visible = false;
+      try {
+        visible = await b.isVisible();
+      } catch {
+        continue;
+      }
+      if (!visible) continue;
+      let text = "";
+      try {
+        text = ((await b.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+        if (!text) text = ((await b.getAttribute("value").catch(() => null)) || "").trim();
+        if (!text) text = ((await b.getAttribute("aria-label").catch(() => null)) || "").trim();
+      } catch {
+        continue;
+      }
+      if (!text || text.length > 80) continue;
+      const matches = cookieRejectRe.test(text) || laterRe.test(text) || gentleCloseRe.test(text);
+      if (!matches) continue;
+      const key = text.toLowerCase();
+      if (triedTexts.has(key)) continue;
+      triedTexts.add(key);
+      try {
+        await b.click({ timeout: 1500 });
+        clicked.push(text);
+        clickedThisRound = true;
+        await new Promise((r) => setTimeout(r, 350));
+        break;
+      } catch {
+        // The control may be covered or detached; try the next candidate.
+      }
+    }
+    if (!clickedThisRound) break;
+  }
+  return { clicked };
+}
+
+/**
+ * Sign in to the target app when login details were supplied. Best effort:
+ * looks for a visible email/username field, a password field, and a submit
+ * button. Does nothing when no login form is present.
+ */
+export async function tryLogin(page: Page, email: string, password: string): Promise<boolean> {
+  const passwordInput = page.locator('input[type="password"]').first();
+  const visiblePassword = async (): Promise<boolean> =>
+    (await passwordInput.count()) > 0 && (await passwordInput.isVisible().catch(() => false));
+  try {
+    // Some apps show a landing page with a "Sign in" link first.
+    if (!(await visiblePassword())) {
+      const signInLink = page
+        .locator('a, button, [role="button"], [role="link"]')
+        .filter({ hasText: /^(sign in|log in|login|sign on)$/i })
+        .first();
+      if ((await signInLink.count()) > 0 && (await signInLink.isVisible().catch(() => false))) {
+        await signInLink.click({ timeout: 5_000 }).catch(() => undefined);
+        await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 1_200));
+      }
+    }
+    if (!(await visiblePassword())) return false;
+    const emailInput = page
+      .locator(
+        'input[type="email"], input[autocomplete="username"], input[name*="email" i], input[placeholder*="email" i], input[type="text"]'
+      )
+      .first();
+    const hasEmail = (await emailInput.count()) > 0 && (await emailInput.isVisible().catch(() => false));
+    if (hasEmail) {
+      await emailInput.fill(email, { timeout: 5_000 });
+    }
+    await passwordInput.fill(password, { timeout: 5_000 });
+    const submit = page
+      .locator(
+        'button[type="submit"], input[type="submit"], button:has-text("Sign in"), button:has-text("Log in"), button:has-text("Login"), button:has-text("Continue")'
+      )
+      .first();
+    if ((await submit.count()) > 0) await submit.click({ timeout: 5_000 });
+    else await passwordInput.press("Enter");
+    await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => undefined);
+    await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 1_500));
+    return true;
+  } catch {
+    return false;
+  }
+}
