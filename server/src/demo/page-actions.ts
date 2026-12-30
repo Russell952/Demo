@@ -23,6 +23,10 @@ export interface PageSnapshot {
 
 /** Read the visible page: title, visible text, and interactable elements. */
 export async function snapshotPage(page: Page): Promise<PageSnapshot> {
+  // The server runs through tsx (esbuild), which keeps function names by wrapping
+  // named inner functions in a `__name` helper. That helper exists only on the
+  // server, so a callback sent to the browser must find it defined in the page.
+  await page.evaluate("globalThis.__name = globalThis.__name || ((fn) => fn)");
   return page.evaluate(() => {
     const isVisible = (el: Element): boolean => {
       const r = (el as HTMLElement).getBoundingClientRect();
