@@ -50,6 +50,46 @@ describe("validatePlanSteps", () => {
   });
 });
 
+const dashboardSnapshot = {
+  url: "https://app.rayern.com.ng/dashboard",
+  title: "Dashboard",
+  text: "Business overview\nEverything your client pipeline needs, connected in one calm workspace.\nQuick Actions\nReview Deliverables",
+  elements: [
+    { selector: "#quick-actions", tag: "button", text: "Quick Actions" },
+    { selector: "#review-deliverables", tag: "a", text: "Review Deliverables" },
+  ],
+};
+
+describe("validatePlanSteps verify check against the snapshot", () => {
+  it("repairs verify text that is not quoted exactly or not present in the snapshot", () => {
+    const raw = fiveSteps();
+    raw[1].verify = "quick   ACTIONS";
+    raw[2].verify = "actions quick";
+    raw[3].verify = "#review-deliverables";
+    raw[4].verify = "Clients and projects listed";
+    const steps = validatePlanSteps({ steps: raw }, dashboardSnapshot);
+    expect(steps[1].verify).toBe("Quick Actions");
+    expect(steps[2].verify).toBe("Quick Actions");
+    expect(steps[3].verify).toBe("selector:#review-deliverables");
+    // The model invented this phrase; the snapshot has it nowhere.
+    expect(steps[4].verify).toBeNull();
+    expect(steps.some((s) => s.verify?.includes("Clients and projects listed"))).toBe(false);
+  });
+
+  it("keeps exact snapshot verify text and drops a raw selector that is not in the snapshot", () => {
+    const raw = fiveSteps();
+    raw[0].verify = "Business overview";
+    raw[1].verify = "selector:#quick-actions";
+    raw[2].verify = "selector:#made-up";
+    raw[3].verify = "Review Deliverables";
+    const steps = validatePlanSteps({ steps: raw }, dashboardSnapshot);
+    expect(steps[0].verify).toBe("Business overview");
+    expect(steps[1].verify).toBe("selector:#quick-actions");
+    expect(steps[2].verify).toBeNull();
+    expect(steps[3].verify).toBe("Review Deliverables");
+  });
+});
+
 describe("parseJsonLoose", () => {
   it("reads the first object when the model returns two JSON blocks", () => {
     const first = { steps: fiveSteps() };

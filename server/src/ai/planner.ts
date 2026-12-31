@@ -24,7 +24,7 @@ Rules:
 - action is one of: click, type, select, wait, scroll.
 - target MUST be copied exactly from the provided elements[].selector list for click/type/select. Use "page" for wait and scroll, or a selector from the list to scroll to a specific element.
 - value: the text to type for type, the option value or label for select, milliseconds for wait (500-5000), pixels for scroll (e.g. 400). Use "" for click.
-- verify: short visible text (1-5 words) that should appear on the page after the step, when applicable (for example a new record name or confirmation). Use "" if nothing new should appear.
+- verify: a check that must come from the page snapshot. Either quote visible text exactly as it appears in visibleText (1-5 words), or write "selector:" followed by a selector copied exactly from elements[].selector. Use "" if nothing should be checked. Never invent text, roles, or selectors that are not in the snapshot.
 - label is a short caption shown in the video (max 70 characters), for example "Add the client Acme Ltd".
 - Use realistic sample data in values (names, titles, emails). Do not use real personal data.
 - Do not invent selectors. If the page is a login screen, plan to sign in with the login fields.`;
@@ -129,8 +129,114 @@ export function parseJsonLoose(text: string): unknown {
   }
 }
 
+const VERIFY_SELECTOR_PREFIX = "selector:";
+
+function normalizeForMatch(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * Find the exact original slice of `haystack` that matches the normalized
+ * `needleNorm`. Returns null when the needle is not present.
+ */
+function exactExcerpt(haystack: string, needleNorm: string): string | null {
+  let norm = "";
+  const src: number[] = [];
+  let lastWasSpace = true;
+  for (let i = 0; i < haystack.length; i++) {
+    const ch = haystack[i];
+    if (/\s/.test(ch)) {
+      if (lastWasSpace) continue;
+      norm += " ";
+      src.push(i);
+      lastWasSpace = true;
+    } else {
+      norm += ch.toLowerCase();
+      src.push(i);
+      lastWasSpace = false;
+    }
+  }
+  while (norm.endsWith(" ")) {
+    norm = norm.slice(0, -1);
+    src.pop();
+  }
+  const at = norm.indexOf(needleNorm);
+  if (at < 0) return null;
+  return haystack.slice(src[at], src[at + needleNorm.length - 1] + 1);
+}
+
+const STOP_WORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "in", "is", "it", "its",
+  "of", "on", "or", "that", "the", "this", "to", "was", "were", "with", "you", "your",
+]);
+
+function significantWords(text: string): string[] {
+  return normalizeForMatch(text)
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+}
+
+function wordMatches(a: string, b: string): boolean {
+  if (a === b) return true;
+  return (a.length >= 4 && b.startsWith(a)) || (b.length >= 4 && a.startsWith(b));
+}
+
+/**
+ * Repair an invented verify text: find a real snapshot line that contains the
+ * same key words. Returns the exact snapshot text, or null when no line fits.
+ */
+function repairVerifyText(verify: string, snapshot: PageSnapshot): string | null {
+  const words = significantWords(verify);
+  if (words.length === 0) return null;
+  const candidates: string[] = [];
+  for (const line of snapshot.text.split(/\n+/)) {
+    const clean = line.replace(/\s+/g, " ").trim();
+    if (clean) candidates.push(clean);
+  }
+  for (const el of snapshot.elements ?? []) {
+    for (const t of [el.text, el.ariaLabel]) {
+      if (!t) continue;
+      const clean = t.replace(/\s+/g, " ").trim();
+      if (clean) candidates.push(clean);
+    }
+  }
+  for (const cand of candidates) {
+    if (cand.length > 120) continue;
+    const tokens = normalizeForMatch(cand)
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+    if (words.every((w) => tokens.some((t) => wordMatches(w, t)))) return cand;
+  }
+  return null;
+}
+
+/**
+ * Keep a verify check only when it comes from the snapshot: exact visible text
+ * (repaired to the exact snapshot text), or a selector taken from the snapshot.
+ * Never keep an invented phrase: return null when nothing real matches.
+ */
+function repairVerify(rawVerify: string, snapshot: PageSnapshot): string | null {
+  const verify = rawVerify.trim().slice(0, 120);
+  if (!verify) return null;
+  const elements = snapshot.elements ?? [];
+  if (verify.startsWith(VERIFY_SELECTOR_PREFIX)) {
+    const selector = verify.slice(VERIFY_SELECTOR_PREFIX.length).trim();
+    if (selector && elements.some((e) => e.selector === selector)) return `${VERIFY_SELECTOR_PREFIX}${selector}`;
+    return null;
+  }
+  if (elements.some((e) => e.selector === verify)) return `${VERIFY_SELECTOR_PREFIX}${verify}`;
+  const haystack = [snapshot.text, ...elements.flatMap((e) => [e.text, e.ariaLabel ?? ""])].join("\n");
+  const needle = normalizeForMatch(verify);
+  if (needle && normalizeForMatch(haystack).includes(needle)) {
+    const excerpt = exactExcerpt(haystack, needle);
+    if (excerpt && excerpt.length <= 120) return excerpt;
+    return verify;
+  }
+  return repairVerifyText(verify, snapshot);
+}
+
 /** Validate model output. Throws a descriptive error when it cannot be used. */
-export function validatePlanSteps(raw: unknown): PlanStep[] {
+export function validatePlanSteps(raw: unknown, snapshot?: PageSnapshot): PlanStep[] {
   const obj = raw as { steps?: unknown };
   if (!obj || typeof obj !== "object" || !Array.isArray(obj.steps)) {
     throw new Error("Model output must be an object with a steps array");
@@ -166,7 +272,8 @@ export function validatePlanSteps(raw: unknown): PlanStep[] {
     let label = typeof s.label === "string" ? s.label.trim() : "";
     if (!label) label = `${action} ${target}`;
     label = label.slice(0, 70);
-    const verify = typeof s.verify === "string" && s.verify.trim() ? s.verify.trim().slice(0, 120) : null;
+    let verify = typeof s.verify === "string" && s.verify.trim() ? s.verify.trim().slice(0, 120) : null;
+    if (verify && snapshot) verify = repairVerify(verify, snapshot);
     steps.push({ label, action: action as StepAction, target, value, verify });
   }
   if (steps.length < 5) throw new Error(`Expected 5 to 10 steps, got ${steps.length}`);
@@ -197,7 +304,7 @@ export async function proposeSteps(goal: string, snapshot: PageSnapshot): Promis
     try {
       const content = await chat(SYSTEM_PROMPT, prompt);
       const parsed = parseJsonLoose(content);
-      return validatePlanSteps(parsed);
+      return validatePlanSteps(parsed, snapshot);
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
     }

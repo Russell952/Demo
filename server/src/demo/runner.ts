@@ -108,26 +108,68 @@ async function executeAction(page: Page, step: DemoStep): Promise<void> {
   }
 }
 
+/** Lowercase text with all whitespace runs collapsed to one space. */
+export function normalizeVisibleText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** First real line of visible page text (usually the heading), for messages. */
+function firstVisibleLine(text: string): string {
+  for (const line of text.split(/\n+/)) {
+    const clean = line.replace(/\s+/g, " ").trim();
+    if (clean) return clean.slice(0, 100);
+  }
+  return "";
+}
+
 async function verifyStep(
   page: Page,
   step: DemoStep,
-  before: PageState
+  before: PageState,
+  opts: { waitMs?: number } = {}
 ): Promise<{ ok: boolean; note: string }> {
-  // 1. Explicit expectation: a visible text that should appear on the page.
+  // 1. Explicit expectation: visible text that should appear on the page, or
+  //    a selector (written as "selector:...") taken from the page snapshot.
   if (step.verify) {
-    const needle = step.verify.toLowerCase();
-    const deadline = Date.now() + 5_000;
-    let sawIt = false;
-    while (Date.now() < deadline) {
-      await sleep(250);
-      const state = await readState(page);
-      if (state.text.toLowerCase().includes(needle)) {
-        sawIt = true;
-        break;
+    const waitMs = opts.waitMs ?? 5_000;
+    const raw = step.verify.trim();
+    if (raw.startsWith("selector:")) {
+      const selector = raw.slice("selector:".length).trim();
+      const visible = () => locate(page, selector).first().isVisible().catch(() => false);
+      const deadline = Date.now() + waitMs;
+      let shown = selector !== "" && (await visible());
+      while (!shown && Date.now() < deadline) {
+        await sleep(250);
+        shown = selector !== "" && (await visible());
       }
+      if (shown) return { ok: true, note: `Verified: "${selector}" is visible on the page` };
+      // Check once more after a fresh snapshot.
+      const snapshot = await snapshotPage(page).catch(() => null);
+      if (selector !== "" && (await visible())) {
+        return { ok: true, note: `Verified: "${selector}" is visible on the page` };
+      }
+      const state = await readState(page);
+      const line = firstVisibleLine(snapshot?.text ?? state.text);
+      const where = line ? `The page shows "${line}".` : "The page shows no visible text.";
+      return { ok: false, note: `Expected element "${selector || raw}" did not appear on the page. ${where}` };
     }
-    if (sawIt) return { ok: true, note: `Verified: "${step.verify}" is visible on the page` };
-    return { ok: false, note: `Expected text "${step.verify}" did not appear on the page` };
+    const needle = normalizeVisibleText(raw);
+    const matches = (text: string) => needle.length > 0 && normalizeVisibleText(text).includes(needle);
+    const deadline = Date.now() + waitMs;
+    let state = await readState(page);
+    while (!matches(state.text) && Date.now() < deadline) {
+      await sleep(250);
+      state = await readState(page);
+    }
+    if (matches(state.text)) return { ok: true, note: `Verified: "${raw}" is visible on the page` };
+    // The text is still missing: take a fresh snapshot and check once more.
+    const snapshot = await snapshotPage(page).catch(() => null);
+    if (snapshot && matches(snapshot.text)) {
+      return { ok: true, note: `Verified: "${raw}" is visible on the page` };
+    }
+    const line = firstVisibleLine(snapshot?.text ?? state.text);
+    const where = line ? `The page shows "${line}".` : "The page shows no visible text.";
+    return { ok: false, note: `Expected text "${raw}" did not appear on the page. ${where}` };
   }
 
   // 2. Action-specific checks.
@@ -185,6 +227,8 @@ async function verifyStep(
   }
   return { ok: false, note: "Unknown step action" };
 }
+
+export { verifyStep };
 
 async function runOneStep(page: Page, step: DemoStep): Promise<DemoStep> {
   const before = await readState(page).catch(() => ({ url: page.url(), text: "", scrollY: 0, dialogs: 0 }));
