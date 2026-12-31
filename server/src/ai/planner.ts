@@ -82,16 +82,48 @@ async function chat(systemPrompt: string, userPrompt: string): Promise<string> {
   }
 }
 
-function parseJsonLoose(text: string): unknown {
+/**
+ * Return the first complete JSON object in text: from the first `{` to its
+ * matching `}`. Braces inside strings and escaped characters are ignored.
+ * Anything after the object (text or more JSON) is not included.
+ */
+function firstJsonObject(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+export function parseJsonLoose(text: string): unknown {
   const fenced = text.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/);
   const raw = (fenced ? fenced[1] : text).trim();
   try {
     return JSON.parse(raw);
   } catch {
-    const start = raw.indexOf("{");
-    const end = raw.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      return JSON.parse(raw.slice(start, end + 1));
+    const candidate = firstJsonObject(raw);
+    if (candidate) {
+      try {
+        return JSON.parse(candidate);
+      } catch {
+        // Fall through to the clear error below.
+      }
     }
     throw new Error("Model output was not valid JSON");
   }

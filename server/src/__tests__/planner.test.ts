@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validatePlanSteps } from "../ai/planner.js";
+import { parseJsonLoose, validatePlanSteps } from "../ai/planner.js";
 
 function fiveSteps() {
   return [
@@ -47,5 +47,37 @@ describe("validatePlanSteps", () => {
   it("rejects non-object output", () => {
     expect(() => validatePlanSteps(null)).toThrow();
     expect(() => validatePlanSteps({})).toThrow();
+  });
+});
+
+describe("parseJsonLoose", () => {
+  it("reads the first object when the model returns two JSON blocks", () => {
+    const first = { steps: fiveSteps() };
+    const second = { steps: fiveSteps().slice(0, 2) };
+    const text = `${JSON.stringify(first)}\n${JSON.stringify(second)}`;
+    expect(parseJsonLoose(text)).toEqual(first);
+  });
+
+  it("ignores trailing text after the JSON object", () => {
+    const first = { steps: fiveSteps() };
+    const text = `${JSON.stringify(first)}\n\nThese steps should reach the goal.`;
+    expect(parseJsonLoose(text)).toEqual(first);
+  });
+
+  it("reads a fenced JSON block followed by prose", () => {
+    const first = { steps: fiveSteps() };
+    const text = `Here is the plan:\n\n\`\`\`json\n${JSON.stringify(first)}\n\`\`\`\n\nLet me know if you want changes.`;
+    expect(parseJsonLoose(text)).toEqual(first);
+  });
+
+  it("keeps braces inside strings and escapes", () => {
+    const first = { steps: fiveSteps(), note: 'a } b { \\" }' };
+    const text = `${JSON.stringify(first)}\n{"steps":[]}`;
+    expect(parseJsonLoose(text)).toEqual(first);
+  });
+
+  it("throws a clear error when there is no valid JSON object", () => {
+    expect(() => parseJsonLoose("no json here")).toThrow(/not valid JSON/);
+    expect(() => parseJsonLoose('{"steps": [broken')).toThrow(/not valid JSON/);
   });
 });
