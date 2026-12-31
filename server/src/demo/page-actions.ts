@@ -157,6 +157,89 @@ export async function snapshotPage(page: Page): Promise<PageSnapshot> {
   }) as Promise<PageSnapshot>;
 }
 
+/**
+ * Open the target app and wait while a sleeping host (for example a Render
+ * free service) wakes up. A timed-out load, a network error, an HTTP 5xx
+ * answer (502/503/504), or the host's sleeping page starts another attempt
+ * until the app answers or the total wait runs out.
+ */
+export const APP_WAKE_TOTAL_WAIT_MS = 150_000;
+const APP_WAKE_RETRY_DELAY_MS = 5_000;
+const APP_WAKE_ATTEMPT_TIMEOUT_MS = 30_000;
+export const APP_NOT_AWAKE_ERROR = "The app did not wake up in time. Wait a minute and try again.";
+
+const sleepingTextRe =
+  /(waking up|wake up|sleeping|spin(ning)? up|starting up|starting the service|application loading|loading your app|bad gateway|service unavailable|gateway time-?out|temporarily unavailable|taking longer than usual|no response from)/i;
+
+export interface OpenAppOptions {
+  /** Test hook: total time to wait for the app to wake up. */
+  totalWaitMs?: number;
+  /** Test hook: pause between attempts. */
+  retryDelayMs?: number;
+  /** Test hook: per-attempt navigation timeout. */
+  attemptTimeoutMs?: number;
+  onProgress?: (message: string) => void;
+}
+
+/** True when the page looks like a host sleeping / gateway error page. */
+async function looksAsleep(page: Page): Promise<boolean> {
+  try {
+    const password = page.locator('input[type="password"]').first();
+    if ((await password.count()) > 0 && (await password.isVisible().catch(() => false))) return false;
+    const text = ((await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "")) || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const title = (await page.title().catch(() => "")) || "";
+    if (!text && !title) return false;
+    if (text.length > 2_000) return false;
+    return sleepingTextRe.test(text) || sleepingTextRe.test(title);
+  } catch {
+    return false;
+  }
+}
+
+export async function openAppPage(page: Page, url: string, opts: OpenAppOptions = {}): Promise<void> {
+  const totalWaitMs = opts.totalWaitMs ?? APP_WAKE_TOTAL_WAIT_MS;
+  const retryDelayMs = opts.retryDelayMs ?? APP_WAKE_RETRY_DELAY_MS;
+  const attemptTimeoutMs = opts.attemptTimeoutMs ?? APP_WAKE_ATTEMPT_TIMEOUT_MS;
+  const deadline = Date.now() + totalWaitMs;
+  let wakeAnnounced = false;
+  let lastStillWaitingAt = 0;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    const timeout = Math.max(1_000, Math.min(attemptTimeoutMs, remaining));
+    let asleepReason: string | null = null;
+    try {
+      const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout });
+      const status = response ? response.status() : 0;
+      if (status >= 500) {
+        asleepReason = `HTTP ${status}`;
+      } else {
+        await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+        if (!(await looksAsleep(page))) return;
+        asleepReason = "sleeping page";
+      }
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      asleepReason = /timeout/i.test(text) ? "page load timeout" : "network error";
+    }
+    if (asleepReason) {
+      if (Date.now() >= deadline) throw new Error(APP_NOT_AWAKE_ERROR);
+      if (!wakeAnnounced) {
+        wakeAnnounced = true;
+        opts.onProgress?.("Waiting for the app to wake up");
+        lastStillWaitingAt = Date.now();
+      } else if (Date.now() - lastStillWaitingAt >= 20_000) {
+        lastStillWaitingAt = Date.now();
+        opts.onProgress?.("Still waiting for the app to wake up");
+      }
+    }
+    const wait = Math.min(retryDelayMs, Math.max(0, deadline - Date.now()));
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    if (Date.now() >= deadline) throw new Error(APP_NOT_AWAKE_ERROR);
+  }
+}
+
 const cookieRejectRe =
   /(reject optional|reject all|reject non|decline|only necessary|necessary only|essential only|use necessary|reject|refuse)/i;
 const laterRe =

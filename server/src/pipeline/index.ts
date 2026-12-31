@@ -21,7 +21,7 @@ import { emptyVideoInfo, normalizeVideoEdits } from "@demo/shared";
 import { createDemo, getDemo, updateDemo, flushAll } from "../store/index.js";
 import { emit } from "../api/events.js";
 import { openBrowser } from "../solari/browser.js";
-import { dismissPopups, snapshotPage, tryLogin } from "../demo/page-actions.js";
+import { dismissPopups, openAppPage, snapshotPage, tryLogin } from "../demo/page-actions.js";
 import { proposeSteps } from "../ai/planner.js";
 import { runSteps, toDemoSteps, type LoginCreds } from "../demo/runner.js";
 import { renderReplayToMp4 } from "../video/render.js";
@@ -98,8 +98,7 @@ export async function startPlanning(demoId: string, opts: PlanningOptions = {}):
     let snapshot;
     try {
       const page = session.page;
-      await page.goto(demo.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+      await openAppPage(page, demo.url, { onProgress: (message) => emit("progress", demoId, { message }) });
       await new Promise((r) => setTimeout(r, 900));
       const pre = await dismissPopups(page);
       if (pre.clicked.length > 0) {

@@ -10,7 +10,7 @@
 import type { Page } from "patchright-core";
 import type { DemoStep } from "@demo/shared";
 import { openBrowser, type DemoBrowserSession } from "../solari/browser.js";
-import { dismissPopups, snapshotPage, tryLogin } from "./page-actions.js";
+import { dismissPopups, openAppPage, snapshotPage, tryLogin } from "./page-actions.js";
 
 export interface LoginCreds {
   email: string;
@@ -225,8 +225,7 @@ export async function runSteps(input: RunInput): Promise<RunResult> {
   let dashboardAt = new Date().toISOString();
   try {
     emit("progress", { message: "Opening the app in the browser" });
-    await page.goto(input.url, { waitUntil: "domcontentloaded", timeout: 30_000 });
-    await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+    await openAppPage(page, input.url, { onProgress: (message) => emit("progress", { message }) });
     await sleep(800);
 
     if (input.dismissPopups) {
