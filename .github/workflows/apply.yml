@@ -13,7 +13,9 @@ jobs:
       - name: Apply
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/demo-fix.tgz https://tmpfiles.org/dl/wKeMAsQmJDdE/demo-fix.tgz
+          LINK=$(curl -fsSL https://tmpfiles.org/wKeMAsQmJDdE/demo-fix.tgz | grep -oE 'https://tmpfiles\.org/dl/[^" ]+' | head -1)
+          test -n "$LINK"
+          curl -fsSL -o /tmp/demo-fix.tgz "$LINK"
           echo "817a7fee6695e67f82a9137022d0c6bb0ca77175b3ad1a9fee6728f1279541c1  /tmp/demo-fix.tgz" | sha256sum -c -
           tar -xzf /tmp/demo-fix.tgz -C .
           rm -f .github/workflows/apply.yml
