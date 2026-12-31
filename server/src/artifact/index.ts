@@ -8,12 +8,13 @@
  * `demos/<demoId>/<videoId>.mp4`. Reads always go through the API after an
  * ownership check; no public ACLs or presigned URLs are used.
  */
-import { mkdir, readFile, writeFile } from "fs/promises";
+import { mkdir, readFile, rm, writeFile } from "fs/promises";
 import { dirname, join, normalize, sep } from "path";
 import {
   S3Client,
   PutObjectCommand,
   GetObjectCommand,
+  DeleteObjectCommand,
 } from "@aws-sdk/client-s3";
 import { config, isB2Configured } from "../config/index.js";
 
@@ -21,6 +22,8 @@ export interface ArtifactStore {
   readonly kind: "local" | "s3";
   save(key: string, content: Buffer | string, contentType: string): Promise<void>;
   read(key: string): Promise<Buffer | null>;
+  /** Remove one artifact. A missing artifact is not an error. */
+  remove(key: string): Promise<void>;
 }
 
 /** Keys are strict: generated ids and simple file names only, no traversal. */
@@ -54,6 +57,10 @@ export class LocalArtifactStore implements ArtifactStore {
     } catch {
       return null;
     }
+  }
+
+  async remove(key: string): Promise<void> {
+    await rm(this.pathFor(key), { force: true }).catch(() => undefined);
   }
 }
 
@@ -104,6 +111,18 @@ export class S3ArtifactStore implements ArtifactStore {
       const name = (err as { name?: string; Code?: string; code?: string }) ?? {};
       const code = name.Code ?? name.code ?? name.name ?? "";
       if (code === "NoSuchKey" || code === "NotFound" || code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  async remove(key: string): Promise<void> {
+    assertSafeKey(key);
+    try {
+      await this.client.send(new DeleteObjectCommand({ Bucket: this.bucketName, Key: key }));
+    } catch (err) {
+      const name = (err as { name?: string; Code?: string; code?: string }) ?? {};
+      const code = name.Code ?? name.code ?? name.name ?? "";
+      if (code === "NoSuchKey" || code === "NotFound" || code === "ENOENT") return;
       throw err;
     }
   }

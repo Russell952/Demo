@@ -8,6 +8,7 @@
  *   POST   /:id/approve         approve step list once → run
  *   PATCH  /:id                 save video edits JSON
  *   POST   /:id/render          re-render from the saved replay + edits
+ *   DELETE /:id                 delete a demo, its video and its replay
  *   GET    /:id/video           download/preview the MP4
  */
 import { Router, type Request, type Response } from "express";
@@ -17,10 +18,11 @@ import { createDemoLimiter, runDemoLimiter, tryAcquireSlot } from "../security/r
 import { ownerIdOf } from "../security/auth.js";
 import { safeUrlError, validateApplicationUrl, UrlValidationError } from "../security/url-validation.js";
 import { config } from "../config/index.js";
-import { createDemo, getDemo, listDemosForOwner, updateDemo } from "../store/index.js";
+import { createDemo, deleteDemo, getDemo, listDemosForOwner, updateDemo } from "../store/index.js";
 import {
   approveDemo,
   beginRerender,
+  clearLoginCredentials,
   hasLoginCredentials,
   saveEdits,
   setLoginCredentials,
@@ -168,6 +170,27 @@ demosRouter.post("/:id/render", runDemoLimiter, requireSameOrigin, (req: Request
     return;
   }
   res.json(publicDemo(getDemo(demo.id)!));
+});
+
+demosRouter.delete("/:id", requireSameOrigin, async (req: Request, res: Response) => {
+  const demo = ownedDemo(req, res);
+  if (!demo) return;
+  if (demo.status === "planning" || demo.status === "running" || demo.status === "rendering") {
+    res.status(409).json({ error: "This demo is still in progress. Wait for it to finish, then delete it." });
+    return;
+  }
+  const keys = [demo.video.key, demo.video.replayKey].filter((k): k is string => !!k);
+  try {
+    const store = getArtifactStore();
+    for (const key of keys) await store.remove(key);
+  } catch (err) {
+    console.error("[api] delete artifacts failed:", err instanceof Error ? err.message : err);
+    res.status(503).json({ error: "Could not delete this demo right now. Try again." });
+    return;
+  }
+  deleteDemo(demo.id);
+  clearLoginCredentials(demo.id);
+  res.json({ ok: true });
 });
 
 demosRouter.get("/:id/video", async (req: Request, res: Response) => {

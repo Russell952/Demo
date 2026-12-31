@@ -43,6 +43,25 @@ function persistDemo(demo: Demo): void {
   );
 }
 
+function persistDelete(id: string): void {
+  if (!durableBackend) return;
+  const backend = durableBackend;
+  const prev = durableChains.get("demos") ?? Promise.resolve();
+  const next = prev.then(
+    () => backend.deleteDemo(id),
+    () => backend.deleteDemo(id)
+  );
+  durableChains.set(
+    "demos",
+    next.then(
+      () => undefined,
+      (err) => {
+        console.error("[store] durable delete failed (demos):", err instanceof Error ? err.message : err);
+      }
+    )
+  );
+}
+
 export async function flushAll(): Promise<void> {
   await Promise.all(Array.from(durableChains.values()).map((p) => p.catch(() => undefined)));
 }
@@ -112,6 +131,13 @@ export function updateDemo(id: string, patch: Partial<Demo>): Demo {
   demos.set(id, updated);
   persistDemo(updated);
   return updated;
+}
+
+export function deleteDemo(id: string): boolean {
+  if (!demos.has(id)) return false;
+  demos.delete(id);
+  persistDelete(id);
+  return true;
 }
 
 export function __resetStoreForTests(): void {

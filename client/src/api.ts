@@ -202,6 +202,10 @@ export function rerenderDemo(id: string): Promise<Demo> {
   return request(`/demos/${encodeURIComponent(id)}/render`, { method: "POST" });
 }
 
+export async function deleteDemo(id: string): Promise<void> {
+  await request<{ ok: boolean }>(`/demos/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export function videoUrl(id: string, opts?: { download?: boolean; cacheBust?: string }): string {
   const q = new URLSearchParams();
   if (opts?.download) q.set("download", "1");

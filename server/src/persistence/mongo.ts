@@ -110,6 +110,11 @@ export class MongoPersistence implements DurableBackend {
     await db.collection<DemoDoc>("demos").replaceOne({ _id: id }, doc, { upsert: true });
   }
 
+  public async deleteDemo(id: string): Promise<void> {
+    const db = await this.connect();
+    await db.collection<DemoDoc>("demos").deleteOne({ _id: id });
+  }
+
   public async listDemos(): Promise<Demo[]> {
     const db = await this.connect();
     const docs = await db.collection<DemoDoc>("demos").find().toArray();

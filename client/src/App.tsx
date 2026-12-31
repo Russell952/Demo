@@ -3,10 +3,12 @@ import { NewDemo } from "./NewDemo";
 import { DemoView } from "./DemoView";
 import { AuthScreen, authStateFromProbe, authStateFromError, type AuthState } from "./AuthGate";
 import {
+  ApiError,
   getSessionUser,
   logout,
   healthUrl,
   listDemos,
+  deleteDemo,
   onSessionExpired,
   type Demo,
   type SessionUser,
@@ -140,6 +142,8 @@ function HomeView({ onSelectDemo }: { onSelectDemo: (id: string) => void }) {
   const [showNew, setShowNew] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
     listDemos()
@@ -147,6 +151,25 @@ function HomeView({ onSelectDemo }: { onSelectDemo: (id: string) => void }) {
       .catch((e) => setLoadError(e instanceof Error ? e.message : "Failed to load demos"))
       .finally(() => setLoading(false));
   }, []);
+
+  const handleDelete = async (id: string) => {
+    const ok = window.confirm("Delete this demo? Its video will be removed too.");
+    if (!ok) return;
+    setDeleteError(null);
+    setDeletingId(id);
+    try {
+      await deleteDemo(id);
+      setDemos((prev) => prev.filter((d) => d.id !== id));
+    } catch (err) {
+      setDeleteError(
+        err instanceof ApiError && err.status === 409
+          ? err.message
+          : "Could not delete this demo. Check your network and try again."
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   return (
     <div>
@@ -181,6 +204,11 @@ function HomeView({ onSelectDemo }: { onSelectDemo: (id: string) => void }) {
                 </button>
               </div>
             )}
+            {deleteError && (
+              <p className="error-text" role="alert">
+                {deleteError}
+              </p>
+            )}
             {!loading && demos.length > 0 && (
               <div className="demo-list">
                 {demos.map((d) => (
@@ -191,6 +219,18 @@ function HomeView({ onSelectDemo }: { onSelectDemo: (id: string) => void }) {
                     </div>
                     <p className="demo-item-goal">{hostOf(d.url)}</p>
                     <div className="muted small demo-item-url">{d.url}</div>
+                    <div style={{ marginTop: "10px" }}>
+                      <button
+                        className="btn btn-secondary"
+                        disabled={deletingId === d.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDelete(d.id);
+                        }}
+                      >
+                        {deletingId === d.id ? "Deleting…" : "Delete"}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

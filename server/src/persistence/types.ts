@@ -32,5 +32,6 @@ export interface DurableBackend {
   init(): Promise<void>;
   close(): Promise<void>;
   upsertDemo(demo: Demo): Promise<void>;
+  deleteDemo(id: string): Promise<void>;
   listDemos(): Promise<Demo[]>;
 }

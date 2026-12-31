@@ -51,7 +51,7 @@ export function buildApp(): express.Express {
         if (allowedOrigins.includes(origin)) return callback(null, true);
         return callback(null, false);
       },
-      methods: ["GET", "POST", "PATCH", "OPTIONS"],
+      methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "Authorization"],
       credentials: true,
       maxAge: 600,
