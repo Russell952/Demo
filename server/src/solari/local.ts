@@ -6,6 +6,7 @@
  */
 import { readFileSync } from "fs";
 import { createRequire } from "module";
+import { dirname, join } from "path";
 import { chromium } from "patchright-core";
 import type { Page } from "patchright-core";
 import type { DemoBrowserSession } from "./browser.js";
@@ -15,7 +16,14 @@ const require = createRequire(import.meta.url);
 let rrwebSourceCache: string | null = null;
 export function rrwebBundleSource(): string {
   if (!rrwebSourceCache) {
-    rrwebSourceCache = readFileSync(require.resolve("rrweb/dist/rrweb.umd.min.cjs"), "utf-8");
+    let bundlePath: string;
+    try {
+      bundlePath = require.resolve("rrweb/dist/rrweb.umd.min.cjs");
+    } catch {
+      // Newer rrweb packages do not export the dist subpath; read the file directly.
+      bundlePath = join(dirname(require.resolve("rrweb")), "rrweb.umd.min.cjs");
+    }
+    rrwebSourceCache = readFileSync(bundlePath, "utf-8");
   }
   return rrwebSourceCache;
 }

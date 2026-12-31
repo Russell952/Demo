@@ -106,9 +106,12 @@ export async function startPlanning(demoId: string, opts: PlanningOptions = {}):
         emit("progress", demoId, { message: `Closed popups: ${pre.clicked.join(", ")}` });
       }
       emit("progress", demoId, { message: "Signing in to the app" });
-      const signedIn = await tryLogin(page, creds.email, creds.password);
-      if (!signedIn) {
+      const loginResult = await tryLogin(page, creds.email, creds.password);
+      if (loginResult === "no_login_form") {
         throw new Error("Could not find a login form on the page. Check the app link and login details.");
+      }
+      if (loginResult === "already_signed_in") {
+        emit("progress", demoId, { message: "Already signed in; continuing from this page" });
       }
       const post = await dismissPopups(page);
       if (post.clicked.length > 0) {

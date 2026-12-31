@@ -222,12 +222,86 @@ export async function dismissPopups(page: Page): Promise<PopupDismissResult> {
   return { clicked };
 }
 
+/** Result of the sign-in attempt. */
+export type LoginResult = "submitted" | "already_signed_in" | "no_login_form";
+
+/** Count visible controls among the first matches of a locator (max 40). */
+async function visibleCount(page: Page, selector: string): Promise<number> {
+  const items = page.locator(selector);
+  let count = 0;
+  try {
+    const total = Math.min(await items.count(), 40);
+    for (let i = 0; i < total; i++) {
+      if (await items.nth(i).isVisible().catch(() => false)) count++;
+    }
+  } catch {
+    return 0;
+  }
+  return count;
+}
+
+/**
+ * Decide whether a page without a login form is an already signed-in app view.
+ * Positive signs: a visible sign out / log out control, or real app content
+ * (enough visible text and controls) on a page that does not look like an
+ * auth screen. Auth screens (login URL, email/username field, password prompt
+ * text) are never treated as signed in.
+ */
+export async function looksSignedIn(page: Page): Promise<boolean> {
+  try {
+    // Strong positive: a visible sign out / log out control.
+    const signOutRe = /^\s*(sign out|signout|sign out of|log out|logout|log off|sign off)\s*$/i;
+    const clickable = page.locator('a, button, [role="button"], [role="link"]');
+    const total = Math.min(await clickable.count(), 60);
+    for (let i = 0; i < total; i++) {
+      const el = clickable.nth(i);
+      if (!(await el.isVisible().catch(() => false))) continue;
+      const text = ((await el.innerText().catch(() => "")) || "").trim();
+      const aria = ((await el.getAttribute("aria-label").catch(() => null)) || "").trim();
+      if (signOutRe.test(text) || signOutRe.test(aria)) return true;
+    }
+
+    // Auth screens are not signed in.
+    let path = "";
+    try {
+      path = new URL(page.url()).pathname.toLowerCase();
+    } catch {
+      path = "";
+    }
+    if (/(^|\/)(login|log-in|signin|sign-in|sign_in|auth|authenticate|sso|register|signup|sign-up|forgot-password|reset-password)(\/|$)/.test(path)) {
+      return false;
+    }
+    const authFields = await visibleCount(
+      page,
+      'input[type="password"], input[type="email"], input[autocomplete="username"], input[name*="email" i], input[name*="username" i], input[placeholder*="email" i], input[placeholder*="username" i]'
+    );
+    if (authFields > 0) return false;
+    const text = ((await page.locator("body").innerText({ timeout: 3_000 }).catch(() => "")) || "").replace(/\s+/g, " ").trim();
+    const lower = text.toLowerCase();
+    if (
+      /(forgot password|reset password|create an account|create account|sign in to|log in to|enter your email|enter your username|continue with google|verification code|verify your email)/.test(
+        lower
+      )
+    ) {
+      return false;
+    }
+
+    // Real app content: enough visible text and more than one control.
+    if (text.length < 200) return false;
+    const controls = await visibleCount(page, 'a, button, [role="button"], input[type="submit"]');
+    return controls >= 2;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Sign in to the target app when login details were supplied. Best effort:
  * looks for a visible email/username field, a password field, and a submit
- * button. Does nothing when no login form is present.
+ * button. When no login form is present, returns "already_signed_in" if the
+ * page looks like a signed-in app view, otherwise "no_login_form".
  */
-export async function tryLogin(page: Page, email: string, password: string): Promise<boolean> {
+export async function tryLogin(page: Page, email: string, password: string): Promise<LoginResult> {
   const passwordInput = page.locator('input[type="password"]').first();
   const visiblePassword = async (): Promise<boolean> =>
     (await passwordInput.count()) > 0 && (await passwordInput.isVisible().catch(() => false));
@@ -244,7 +318,9 @@ export async function tryLogin(page: Page, email: string, password: string): Pro
         await new Promise((r) => setTimeout(r, 1_200));
       }
     }
-    if (!(await visiblePassword())) return false;
+    if (!(await visiblePassword())) {
+      return (await looksSignedIn(page)) ? "already_signed_in" : "no_login_form";
+    }
     const emailInput = page
       .locator(
         'input[type="email"], input[autocomplete="username"], input[name*="email" i], input[placeholder*="email" i], input[type="text"]'
@@ -265,8 +341,8 @@ export async function tryLogin(page: Page, email: string, password: string): Pro
     await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => undefined);
     await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
     await new Promise((r) => setTimeout(r, 1_500));
-    return true;
+    return "submitted";
   } catch {
-    return false;
+    return (await looksSignedIn(page).catch(() => false)) ? "already_signed_in" : "no_login_form";
   }
 }

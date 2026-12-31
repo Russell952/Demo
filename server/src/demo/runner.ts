@@ -239,11 +239,13 @@ export async function runSteps(input: RunInput): Promise<RunResult> {
 
     if (input.login?.email && input.login.password) {
       emit("progress", { message: "Signing in to the app" });
-      const signedIn = await tryLogin(page, input.login.email, input.login.password);
-      if (!signedIn) {
+      const loginResult = await tryLogin(page, input.login.email, input.login.password);
+      if (loginResult === "no_login_form") {
         throw new Error("Could not find a login form on the page. Check the app link and login details.");
       }
-      emit("progress", { message: "Signed in" });
+      emit("progress", {
+        message: loginResult === "already_signed_in" ? "Already signed in; continuing from this page" : "Signed in",
+      });
     }
 
     if (input.dismissPopups) {
