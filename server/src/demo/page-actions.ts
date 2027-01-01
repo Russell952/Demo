@@ -378,31 +378,136 @@ export async function looksSignedIn(page: Page): Promise<boolean> {
   }
 }
 
+/** How long to wait for a login form or a sign-in link to appear. */
+export const LOGIN_WAIT_MS = 15_000;
+/** Pause between checks while waiting for the login form. */
+export const LOGIN_POLL_MS = 300;
+
+const signInLinkRe = /^(sign in|log in|login|sign on)$/i;
+
+export interface TryLoginOptions {
+  /** Test hook: total time to wait for a login form or a sign-in link. */
+  waitMs?: number;
+  /** Test hook: pause between checks. */
+  pollMs?: number;
+}
+
+type Loc = ReturnType<Page["locator"]>;
+
 /**
- * Sign in to the target app when login details were supplied. Best effort:
- * looks for a visible email/username field, a password field, and a submit
- * button. When no login form is present, returns "already_signed_in" if the
- * page looks like a signed-in app view, otherwise "no_login_form".
+ * Run `check` again and again until it returns a value or the wait runs out.
+ * Returns null when the wait runs out or the check throws.
  */
-export async function tryLogin(page: Page, email: string, password: string): Promise<LoginResult> {
-  const passwordInput = page.locator('input[type="password"]').first();
-  const visiblePassword = async (): Promise<boolean> =>
-    (await passwordInput.count()) > 0 && (await passwordInput.isVisible().catch(() => false));
+export async function waitFor<T>(
+  check: () => Promise<T | null>,
+  waitMs: number,
+  pollMs: number
+): Promise<T | null> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const value = await check().catch(() => null);
+    if (value !== null && value !== undefined) return value;
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, left)));
+  }
+}
+
+/** First visible password field, or null. */
+async function findVisiblePassword(page: Page): Promise<Loc | null> {
+  const inputs = page.locator('input[type="password"]');
+  const total = Math.min(await inputs.count().catch(() => 0), 5);
+  for (let i = 0; i < total; i++) {
+    const input = inputs.nth(i);
+    if (await input.isVisible().catch(() => false)) return input;
+  }
+  return null;
+}
+
+/** First visible sign-in link or button ("Sign in", "Log in", "Login", "Sign on"), or null. */
+async function findVisibleSignInLink(page: Page): Promise<Loc | null> {
+  const links = page
+    .locator('a, button, [role="button"], [role="link"]')
+    .filter({ hasText: signInLinkRe });
+  const total = Math.min(await links.count().catch(() => 0), 20);
+  for (let i = 0; i < total; i++) {
+    const link = links.nth(i);
+    if (await link.isVisible().catch(() => false)) return link;
+  }
+  return null;
+}
+
+/**
+ * Short description of the current page for error messages: the URL and a few
+ * visible button/link labels. Never includes field values or login details.
+ */
+export async function describeLoginPage(page: Page): Promise<string> {
+  let url = "";
   try {
-    // Some apps show a landing page with a "Sign in" link first.
-    if (!(await visiblePassword())) {
-      const signInLink = page
-        .locator('a, button, [role="button"], [role="link"]')
-        .filter({ hasText: /^(sign in|log in|login|sign on)$/i })
-        .first();
-      if ((await signInLink.count()) > 0 && (await signInLink.isVisible().catch(() => false))) {
-        await signInLink.click({ timeout: 5_000 }).catch(() => undefined);
-        await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => undefined);
-        await new Promise((r) => setTimeout(r, 1_200));
-      }
+    url = page.url();
+  } catch {
+    url = "";
+  }
+  const labels: string[] = [];
+  try {
+    const controls = page.locator('a, button, [role="button"], [role="link"]');
+    const total = Math.min(await controls.count().catch(() => 0), 80);
+    for (let i = 0; i < total && labels.length < 8; i++) {
+      const el = controls.nth(i);
+      if (!(await el.isVisible().catch(() => false))) continue;
+      const text = ((await el.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+      if (text && text.length <= 40 && !labels.includes(text)) labels.push(text);
     }
-    if (!(await visiblePassword())) {
-      return (await looksSignedIn(page)) ? "already_signed_in" : "no_login_form";
+  } catch {
+    /* labels are best effort */
+  }
+  const where = url || "unknown page";
+  if (labels.length === 0) return where;
+  return `${where} (visible buttons and links: ${labels.map((l) => `"${l}"`).join(", ")})`;
+}
+
+/**
+ * Sign in to the target app when login details were supplied. Waits for the
+ * page to settle: apps can render a landing page with a "Log in" link first,
+ * and the link or the form can appear a moment after load. Best effort: looks
+ * for a visible email/username field, a password field, and a submit button.
+ * When no login form appears before the wait runs out, returns
+ * "already_signed_in" if the page looks like a signed-in app view, otherwise
+ * "no_login_form".
+ */
+export async function tryLogin(
+  page: Page,
+  email: string,
+  password: string,
+  opts: TryLoginOptions = {}
+): Promise<LoginResult> {
+  const waitMs = opts.waitMs ?? LOGIN_WAIT_MS;
+  const pollMs = opts.pollMs ?? LOGIN_POLL_MS;
+  try {
+    // 1. Wait for either a visible password field or a visible sign-in link.
+    type Screen = { kind: "password"; input: Loc } | { kind: "link"; link: Loc };
+    const screen = await waitFor<Screen>(async () => {
+      const input = await findVisiblePassword(page);
+      if (input) return { kind: "password", input };
+      const link = await findVisibleSignInLink(page);
+      if (link) return { kind: "link", link };
+      return null;
+    }, waitMs, pollMs);
+
+    // 2. Click the sign-in link, then wait for the login form to render.
+    let passwordInput: Loc | null = null;
+    if (screen?.kind === "link") {
+      await screen.link.click({ timeout: 5_000 }).catch(() => undefined);
+      await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => undefined);
+      passwordInput = await waitFor(() => findVisiblePassword(page), waitMs, pollMs);
+    } else if (screen?.kind === "password") {
+      passwordInput = screen.input;
+    }
+
+    if (!passwordInput) {
+      if (await looksSignedIn(page)) return "already_signed_in";
+      console.warn(`[login] Could not find a login form on ${await describeLoginPage(page)}`);
+      return "no_login_form";
     }
     const emailInput = page
       .locator(
@@ -426,6 +531,8 @@ export async function tryLogin(page: Page, email: string, password: string): Pro
     await new Promise((r) => setTimeout(r, 1_500));
     return "submitted";
   } catch {
-    return (await looksSignedIn(page).catch(() => false)) ? "already_signed_in" : "no_login_form";
+    if (await looksSignedIn(page).catch(() => false)) return "already_signed_in";
+    console.warn(`[login] Login failed on ${await describeLoginPage(page).catch(() => "unknown page")}`);
+    return "no_login_form";
   }
 }

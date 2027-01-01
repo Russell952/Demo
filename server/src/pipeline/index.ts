@@ -21,7 +21,7 @@ import { emptyVideoInfo, normalizeVideoEdits } from "@demo/shared";
 import { createDemo, getDemo, updateDemo, flushAll } from "../store/index.js";
 import { emit } from "../api/events.js";
 import { openBrowser } from "../solari/browser.js";
-import { dismissPopups, openAppPage, snapshotPage, tryLogin } from "../demo/page-actions.js";
+import { describeLoginPage, dismissPopups, openAppPage, snapshotPage, tryLogin } from "../demo/page-actions.js";
 import { proposeSteps } from "../ai/planner.js";
 import { runSteps, toDemoSteps, type LoginCreds } from "../demo/runner.js";
 import { renderReplayToMp4 } from "../video/render.js";
@@ -107,7 +107,11 @@ export async function startPlanning(demoId: string, opts: PlanningOptions = {}):
       emit("progress", demoId, { message: "Signing in to the app" });
       const loginResult = await tryLogin(page, creds.email, creds.password);
       if (loginResult === "no_login_form") {
-        throw new Error("Could not find a login form on the page. Check the app link and login details.");
+        const pageSeen = await describeLoginPage(page);
+        emit("progress", demoId, { message: `No login form found. Page seen: ${pageSeen}` });
+        throw new Error(
+          `Could not find a login form on the page. Check the app link and login details. Page seen: ${pageSeen}`
+        );
       }
       if (loginResult === "already_signed_in") {
         emit("progress", demoId, { message: "Already signed in; continuing from this page" });

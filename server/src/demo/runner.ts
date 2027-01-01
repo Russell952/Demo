@@ -10,7 +10,7 @@
 import type { Page } from "patchright-core";
 import type { DemoStep } from "@demo/shared";
 import { openBrowser, type DemoBrowserSession } from "../solari/browser.js";
-import { dismissPopups, openAppPage, snapshotPage, tryLogin } from "./page-actions.js";
+import { describeLoginPage, dismissPopups, openAppPage, snapshotPage, tryLogin } from "./page-actions.js";
 
 export interface LoginCreds {
   email: string;
@@ -284,7 +284,11 @@ export async function runSteps(input: RunInput): Promise<RunResult> {
       emit("progress", { message: "Signing in to the app" });
       const loginResult = await tryLogin(page, input.login.email, input.login.password);
       if (loginResult === "no_login_form") {
-        throw new Error("Could not find a login form on the page. Check the app link and login details.");
+        const pageSeen = await describeLoginPage(page);
+        emit("progress", { message: `No login form found. Page seen: ${pageSeen}` });
+        throw new Error(
+          `Could not find a login form on the page. Check the app link and login details. Page seen: ${pageSeen}`
+        );
       }
       emit("progress", {
         message: loginResult === "already_signed_in" ? "Already signed in; continuing from this page" : "Signed in",
