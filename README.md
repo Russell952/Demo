@@ -64,13 +64,43 @@ Replays and MP4 files go to the S3-compatible bucket when configured, otherwise 
 ## Setup
 
 ```bash
-npm run setup
+npm run setup   # also installs the Chromium build for video rendering
 # server dev + client dev (two terminals)
 npm run dev:server   # http://localhost:3001
 npm run dev:client   # http://localhost:5173
 ```
 
 Create a `.env` in the repo root (or `server/.env`). See `.env.example`.
+
+## Browser for video rendering
+
+Video rendering and the local test driver use the Chromium build that
+`patchright-core` (version 1.62.2) expects. `patchright-core` does not download a
+browser on `npm install`, so `npm run setup` also installs Chromium and checks
+that it starts:
+
+- `server/scripts/install-browser.mjs` runs `patchright-core install chromium`.
+  The browser goes to the default cache: `~/.cache/ms-playwright` locally, and
+  `/opt/render/.cache/ms-playwright` on Render. No extra environment variable is
+  needed. `npm run browser:install` runs just this step.
+- `server/scripts/check-browser.mjs` launches the browser. If the binary is
+  missing, or cannot start because a system library is missing, the command
+  fails with a clear error. `npm run browser:check` runs just this step.
+
+On Render, set the Build Command to `npm install && npm run build` (or keep
+`npm run setup && npm run build`). `npm install` triggers `npm run setup` through
+`postinstall`, so the server dev and runtime packages and Chromium are installed
+during the build. `NODE_ENV=production` does not skip this: `patchright-core` is
+in `dependencies`, and the installs use `--include=dev`.
+
+The scripts do not use `--with-deps`, because Render native builds cannot run
+apt as root. If the browser cannot start on a Linux host, the system libraries
+that Chromium needs are: `libnss3`, `libnspr4`, `libatk1.0-0`, `libatk-bridge2.0-0`,
+`libcups2`, `libdrm2`, `libdbus-1-3`, `libxkbcommon0`, `libxcomposite1`,
+`libxdamage1`, `libxfixes3`, `libxrandr2`, `libgbm1`, `libpango-1.0-0`,
+`libcairo2`, `libasound2t64` (or `libasound2`), `libatspi2.0-0`, `libx11-6`,
+`libxcb1`, `libxext6`, and `libexpat1`. Install these with apt in a custom
+Docker image when the host does not have them.
 
 ## Tests and checks
 
