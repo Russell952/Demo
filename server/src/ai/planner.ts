@@ -27,7 +27,7 @@ Rules:
 - verify: a check that must come from the page snapshot. Either quote visible text exactly as it appears in visibleText (1-5 words), or write "selector:" followed by a selector copied exactly from elements[].selector. Use "" if nothing should be checked. Never invent text, roles, or selectors that are not in the snapshot.
 - label is a short caption shown in the video (max 70 characters), for example "Add the client Acme Ltd".
 - Use realistic sample data in values (names, titles, emails). Do not use real personal data.
-- Do not invent selectors. If the page is a login screen, plan to sign in with the login fields.`;
+- Recording starts on the signed-in dashboard after login. Never plan login steps: do not type into email or password fields and do not click Sign in, Log in, or similar submit controls.`;
 
 function extractContent(data: unknown): string {
   const obj = data as { choices?: Array<{ message?: { content?: unknown } }> };
@@ -235,6 +235,26 @@ function repairVerify(rawVerify: string, snapshot: PageSnapshot): string | null 
   return repairVerifyText(verify, snapshot);
 }
 
+const signInControlRe = /\b(sign\s*in|signin|log\s*in|login|sign\s*on|signing\s+in)\b/i;
+const loginFieldTokenRe = /(^|[^a-z0-9-])(e-?mail|username|user-?name|user-?email|login-?e-?mail)(?=$|[^a-z0-9-])/i;
+
+/** True when a step types into or picks from a login field (email, password, username). */
+function isLoginFieldStep(step: PlanStep): boolean {
+  if (step.action !== "type" && step.action !== "select") return false;
+  return loginFieldTokenRe.test(step.target) || /password|passwd|passcode/i.test(step.target);
+}
+
+/** True when a step clicks a sign-in or log-in submit control. */
+function isSignInClickStep(step: PlanStep): boolean {
+  if (step.action !== "click") return false;
+  return signInControlRe.test(step.target) || signInControlRe.test(step.label);
+}
+
+/** True when a step belongs to login: the video starts at the dashboard. */
+export function isLoginStep(step: PlanStep): boolean {
+  return isLoginFieldStep(step) || isSignInClickStep(step);
+}
+
 /** Validate model output. Throws a descriptive error when it cannot be used. */
 export function validatePlanSteps(raw: unknown, snapshot?: PageSnapshot): PlanStep[] {
   const obj = raw as { steps?: unknown };
@@ -242,6 +262,7 @@ export function validatePlanSteps(raw: unknown, snapshot?: PageSnapshot): PlanSt
     throw new Error("Model output must be an object with a steps array");
   }
   const steps: PlanStep[] = [];
+  let removedLoginSteps = 0;
   for (const [i, item] of obj.steps.entries()) {
     if (item === null || typeof item !== "object") throw new Error(`steps[${i}] is not an object`);
     const s = item as Record<string, unknown>;
@@ -274,7 +295,25 @@ export function validatePlanSteps(raw: unknown, snapshot?: PageSnapshot): PlanSt
     label = label.slice(0, 70);
     let verify = typeof s.verify === "string" && s.verify.trim() ? s.verify.trim().slice(0, 120) : null;
     if (verify && snapshot) verify = repairVerify(verify, snapshot);
-    steps.push({ label, action: action as StepAction, target, value, verify });
+    const step: PlanStep = { label, action: action as StepAction, target, value, verify };
+    // Login steps are never allowed: the recording starts on the dashboard.
+    if (isLoginStep(step)) {
+      removedLoginSteps++;
+      continue;
+    }
+    steps.push(step);
+  }
+  if (steps.length === 0) {
+    throw new Error(
+      removedLoginSteps > 0
+        ? "The plan had only login steps. The recording starts at the dashboard, so login steps are not allowed."
+        : "The plan had no valid steps"
+    );
+  }
+  if (removedLoginSteps > 0 && steps.length < 5) {
+    throw new Error(
+      `The plan had ${removedLoginSteps} login step(s), which were removed. Only ${steps.length} valid steps remain; expected 5 to 10.`
+    );
   }
   if (steps.length < 5) throw new Error(`Expected 5 to 10 steps, got ${steps.length}`);
   if (steps.length > 10) throw new Error(`Expected 5 to 10 steps, got ${steps.length}`);

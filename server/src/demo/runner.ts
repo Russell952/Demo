@@ -10,7 +10,16 @@
 import type { Page } from "patchright-core";
 import type { DemoStep } from "@demo/shared";
 import { openBrowser, type DemoBrowserSession } from "../solari/browser.js";
-import { describeLoginPage, dismissPopups, loginUrlFor, openAppPage, snapshotPage, tryLogin } from "./page-actions.js";
+import {
+  DASHBOARD_WAIT_MS,
+  describeLoginPage,
+  dismissPopups,
+  loginUrlFor,
+  openAppPage,
+  snapshotPage,
+  tryLogin,
+  waitForSignedInPage,
+} from "./page-actions.js";
 
 export interface LoginCreds {
   email: string;
@@ -230,6 +239,41 @@ async function verifyStep(
 
 export { verifyStep };
 
+/** How long to wait for a step target before the run fails. */
+export const STEP_TARGET_WAIT_MS = 4_000;
+/** Fail a step clearly when it produces no result within this time. */
+export const STEP_STUCK_MS = 45_000;
+
+/**
+ * Wait a short time for the step target to be visible. When it is not on the
+ * page, throw a clear error with the real page state (same style as the
+ * verify error) so the run fails quickly instead of hanging.
+ */
+export async function requireStepTarget(
+  page: Page,
+  step: DemoStep,
+  waitMs = STEP_TARGET_WAIT_MS
+): Promise<void> {
+  const target = step.target.trim();
+  const needsTarget =
+    step.action === "click" ||
+    step.action === "type" ||
+    step.action === "select" ||
+    (step.action === "scroll" && target !== "" && target !== "page");
+  if (!needsTarget) return;
+  const found = await locate(page, step.target)
+    .first()
+    .waitFor({ state: "visible", timeout: waitMs })
+    .then(() => true)
+    .catch(() => false);
+  if (found) return;
+  const snapshot = await snapshotPage(page).catch(() => null);
+  const text = snapshot?.text ?? (await page.locator("body").innerText({ timeout: 2_000 }).catch(() => ""));
+  const line = firstVisibleLine(text);
+  const where = line ? `The page shows "${line}".` : "The page shows no visible text.";
+  throw new Error(`Step "${step.label}" could not find "${step.target}" on the page. ${where}`);
+}
+
 async function runOneStep(page: Page, step: DemoStep): Promise<DemoStep> {
   const before = await readState(page).catch(() => ({ url: page.url(), text: "", scrollY: 0, dialogs: 0 }));
   const startedAt = new Date().toISOString();
@@ -248,6 +292,29 @@ async function runOneStep(page: Page, step: DemoStep): Promise<DemoStep> {
   }
   const endedAt = new Date().toISOString();
   return { ...step, ok, note, startedAt, endedAt };
+}
+
+/** Run one step, but fail clearly when the step appears stuck. */
+async function runStepWithStuckGuard(page: Page, step: DemoStep, timeoutMs = STEP_STUCK_MS): Promise<DemoStep> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stuck = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      describeLoginPage(page)
+        .catch(() => page.url())
+        .then((pageSeen) => {
+          reject(
+            new Error(
+              `The run appears stuck on step "${step.label}" after ${Math.round(timeoutMs / 1000)} seconds. Page seen: ${pageSeen}`
+            )
+          );
+        });
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([runOneStep(page, step), stuck]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function runSteps(input: RunInput): Promise<RunResult> {
@@ -309,6 +376,18 @@ export async function runSteps(input: RunInput): Promise<RunResult> {
       await sleep(400);
     }
 
+    // Wait until the login form is gone and the app has left the login page.
+    if (hasLogin) {
+      emit("progress", { message: "Waiting for the dashboard to load" });
+      const onDashboard = await waitForSignedInPage(page, { waitMs: DASHBOARD_WAIT_MS, pollMs: 300 });
+      if (!onDashboard) {
+        const pageSeen = await describeLoginPage(page);
+        throw new Error(
+          `The app did not leave the login page after sign-in. Check the login details. Page seen: ${pageSeen}`
+        );
+      }
+    }
+
     // The dashboard is ready now. Start recording here so the login page,
     // cookie banner, and email-verification prompt never appear in the video.
     await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
@@ -324,7 +403,26 @@ export async function runSteps(input: RunInput): Promise<RunResult> {
       step.startedAt = new Date().toISOString();
       emit("step_started", { stepId: step.id, index: i, label: step.label });
       await persist();
-      const result = await runOneStep(page, step);
+      try {
+        // A missing target fails the run quickly with the real page state.
+        await requireStepTarget(page, step);
+      } catch (err) {
+        const note = err instanceof Error ? err.message : String(err);
+        const endedAt = new Date().toISOString();
+        const failed: DemoStep = { ...step, ok: false, note, endedAt };
+        steps = steps.map((s) => (s.id === step.id ? failed : s));
+        emit("step_completed", {
+          stepId: failed.id,
+          index: i,
+          ok: false,
+          note,
+          startedAt: failed.startedAt,
+          endedAt,
+        });
+        await persist();
+        throw new Error(note);
+      }
+      const result = await runStepWithStuckGuard(page, step);
       steps = steps.map((s) => (s.id === step.id ? result : s));
       emit("step_completed", {
         stepId: result.id,

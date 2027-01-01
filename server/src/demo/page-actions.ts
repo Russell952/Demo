@@ -390,6 +390,18 @@ export const LOGIN_FORM_WAIT_MS = 15_000;
 
 const signInLinkRe = /^(sign in|log in|login|sign on)$/i;
 
+/** Paths that are login or auth screens, never the signed-in app. */
+const loginPathRe = /(^|\/)(login|log-in|signin|sign-in|sign_in|auth|authenticate|sso)(\/|$)/;
+
+/** True when the URL path is a login or auth path. */
+export function isLoginPath(url: string): boolean {
+  try {
+    return loginPathRe.test(new URL(url).pathname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Login page for an app link: the app link's origin plus "/login".
  * Falls back to the app link as given when it is not a valid URL.
@@ -679,4 +691,30 @@ export async function tryLogin(
     console.warn(`[login] Login failed on ${await describeLoginPage(page).catch(() => "unknown page")}`);
     return "no_login_form";
   }
+}
+
+/** How long to wait for the app to leave the login page after sign-in. */
+export const DASHBOARD_WAIT_MS = 30_000;
+
+export interface WaitForSignedInPageOptions {
+  /** Test hook: total time to wait for the app to leave the login page. */
+  waitMs?: number;
+  /** Test hook: pause between checks. */
+  pollMs?: number;
+}
+
+/**
+ * After the login form is submitted, wait until the login form is gone and
+ * the app has moved off the login page. Returns true when the page is ready
+ * for the dashboard snapshot, false when the wait runs out.
+ */
+export async function waitForSignedInPage(page: Page, opts: WaitForSignedInPageOptions = {}): Promise<boolean> {
+  const waitMs = opts.waitMs ?? DASHBOARD_WAIT_MS;
+  const pollMs = opts.pollMs ?? LOGIN_POLL_MS;
+  const ready = await waitFor(async () => {
+    if (await findVisiblePassword(page)) return null;
+    if (isLoginPath(page.url())) return null;
+    return true;
+  }, waitMs, pollMs);
+  return ready === true;
 }

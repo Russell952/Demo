@@ -90,6 +90,45 @@ describe("validatePlanSteps verify check against the snapshot", () => {
   });
 });
 
+describe("validatePlanSteps removes login steps", () => {
+  function loginSteps() {
+    return [
+      { label: "Enter email address", action: "type", target: "#email", value: "demo@rayern.com", verify: "" },
+      { label: "Enter password", action: "type", target: "#password", value: "secret-pass", verify: "" },
+      { label: "Sign in to workspace", action: "click", target: 'text="Signing in..."', value: "", verify: "" },
+    ];
+  }
+
+  it("removes login steps and keeps the valid dashboard steps", () => {
+    const steps = validatePlanSteps({ steps: [...loginSteps(), ...fiveSteps()] });
+    expect(steps).toHaveLength(5);
+    expect(steps.some((s) => s.target === "#email" || s.target === "#password")).toBe(false);
+    expect(steps.some((s) => /signing in/i.test(s.target))).toBe(false);
+    expect(steps[0].target).toBe("#client-name");
+  });
+
+  it("removes a plain Log in click and an email field with a type selector", () => {
+    const raw = [
+      { label: "Enter email", action: "type", target: 'input[type="email"]', value: "demo@rayern.com", verify: "" },
+      { label: "Continue", action: "click", target: 'text="Log in"', value: "", verify: "" },
+      ...fiveSteps(),
+    ];
+    const steps = validatePlanSteps({ steps: raw });
+    expect(steps).toHaveLength(5);
+    expect(steps.some((s) => /log in/i.test(s.target))).toBe(false);
+  });
+
+  it("fails with a clear message when only login steps remain", () => {
+    expect(() => validatePlanSteps({ steps: loginSteps() })).toThrow(/only login steps/);
+  });
+
+  it("fails with a clear message when too few steps remain after removing login steps", () => {
+    expect(() => validatePlanSteps({ steps: [...loginSteps(), ...fiveSteps().slice(0, 3)] })).toThrow(
+      /3 login step\(s\), which were removed. Only 3 valid steps remain; expected 5 to 10/
+    );
+  });
+});
+
 describe("parseJsonLoose", () => {
   it("reads the first object when the model returns two JSON blocks", () => {
     const first = { steps: fiveSteps() };

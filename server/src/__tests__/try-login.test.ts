@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Page } from "patchright-core";
-import { describeLoginPage, loginUrlFor, tryLogin, waitFor } from "../demo/page-actions.js";
+import { describeLoginPage, isLoginPath, loginUrlFor, tryLogin, waitFor, waitForSignedInPage } from "../demo/page-actions.js";
 
 /** Fake landing page: the "Log in" link appears after a delay, /login after a click. */
 function makeLandingPage() {
@@ -228,6 +228,15 @@ describe("waitFor helper", () => {
   });
 });
 
+describe("isLoginPath", () => {
+  it("matches login and auth paths only", () => {
+    expect(isLoginPath("https://app.rayern.com.ng/login")).toBe(true);
+    expect(isLoginPath("https://app.rayern.com.ng/sign-in?next=1")).toBe(true);
+    expect(isLoginPath("https://app.rayern.com.ng/dashboard")).toBe(false);
+    expect(isLoginPath("not a url")).toBe(false);
+  });
+});
+
 describe("loginUrlFor", () => {
   it("builds the login page from the app link's origin plus /login", () => {
     expect(loginUrlFor("https://app.rayern.com.ng/")).toBe("https://app.rayern.com.ng/login");
@@ -379,6 +388,36 @@ describe("tryLogin", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("waits until the login form is gone and the URL is off the login page", async () => {
+    // The password field and the /login URL stay for 80ms after sign-in.
+    const readyAt = Date.now() + 80;
+    const passwordLocator = {
+      count: async () => 1,
+      isVisible: async () => Date.now() < readyAt,
+    };
+    const page = {
+      url: () => (Date.now() < readyAt ? "https://app.rayern.com.ng/login" : "https://app.rayern.com.ng/dashboard"),
+      locator: () => ({ count: passwordLocator.count, nth: () => passwordLocator, first: () => passwordLocator }),
+    } as unknown as Page;
+    const started = Date.now();
+    const ready = await waitForSignedInPage(page, { waitMs: 1_000, pollMs: 10 });
+    expect(ready).toBe(true);
+    expect(Date.now()).toBeGreaterThanOrEqual(readyAt);
+  });
+
+  it("returns false when the login form is still on the page after the wait", async () => {
+    const passwordLocator = {
+      count: async () => 1,
+      isVisible: async () => true,
+    };
+    const page = {
+      url: () => "https://app.rayern.com.ng/login",
+      locator: () => ({ count: passwordLocator.count, nth: () => passwordLocator, first: () => passwordLocator }),
+    } as unknown as Page;
+    const ready = await waitForSignedInPage(page, { waitMs: 40, pollMs: 10 });
+    expect(ready).toBe(false);
   });
 
   it("lists visible button and link labels in describeLoginPage", async () => {

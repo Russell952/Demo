@@ -21,7 +21,16 @@ import { emptyVideoInfo, normalizeVideoEdits } from "@demo/shared";
 import { createDemo, getDemo, updateDemo, flushAll } from "../store/index.js";
 import { emit } from "../api/events.js";
 import { openBrowser } from "../solari/browser.js";
-import { describeLoginPage, dismissPopups, loginUrlFor, openAppPage, snapshotPage, tryLogin } from "../demo/page-actions.js";
+import {
+  DASHBOARD_WAIT_MS,
+  describeLoginPage,
+  dismissPopups,
+  loginUrlFor,
+  openAppPage,
+  snapshotPage,
+  tryLogin,
+  waitForSignedInPage,
+} from "../demo/page-actions.js";
 import { proposeSteps } from "../ai/planner.js";
 import { runSteps, toDemoSteps, type LoginCreds } from "../demo/runner.js";
 import { renderReplayToMp4 } from "../video/render.js";
@@ -118,11 +127,23 @@ export async function startPlanning(demoId: string, opts: PlanningOptions = {}):
       if (loginResult === "already_signed_in") {
         emit("progress", demoId, { message: "Already signed in; continuing from this page" });
       }
+      // Wait for the app to leave the login page, so the snapshot and the plan
+      // show the signed-in dashboard and never the login form.
+      emit("progress", demoId, { message: "Waiting for the dashboard to load" });
+      const onDashboard = await waitForSignedInPage(page, { waitMs: DASHBOARD_WAIT_MS, pollMs: 300 });
+      if (!onDashboard) {
+        const pageSeen = await describeLoginPage(page);
+        emit("progress", demoId, { message: `Still on the login page after sign-in. Page seen: ${pageSeen}` });
+        throw new Error(
+          `The app did not leave the login page after sign-in. Check the login details. Page seen: ${pageSeen}`
+        );
+      }
       const post = await dismissPopups(page);
       if (post.clicked.length > 0) {
         emit("progress", demoId, { message: `Closed popups: ${post.clicked.join(", ")}` });
       }
-      await new Promise((r) => setTimeout(r, 300));
+      await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 500));
       snapshot = await snapshotPage(page);
     } finally {
       await session.close().catch(() => undefined);
