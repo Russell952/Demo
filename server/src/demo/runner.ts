@@ -10,7 +10,7 @@
 import type { Page } from "patchright-core";
 import type { DemoStep } from "@demo/shared";
 import { openBrowser, type DemoBrowserSession } from "../solari/browser.js";
-import { describeLoginPage, dismissPopups, openAppPage, snapshotPage, tryLogin } from "./page-actions.js";
+import { describeLoginPage, dismissPopups, loginUrlFor, openAppPage, snapshotPage, tryLogin } from "./page-actions.js";
 
 export interface LoginCreds {
   email: string;
@@ -269,7 +269,10 @@ export async function runSteps(input: RunInput): Promise<RunResult> {
   let dashboardAt = new Date().toISOString();
   try {
     emit("progress", { message: "Opening the app in the browser" });
-    await openAppPage(page, input.url, { onProgress: (message) => emit("progress", { message }) });
+    // With login details, go to the login page directly instead of the app root.
+    const hasLogin = Boolean(input.login?.email && input.login.password);
+    const loginUrl = hasLogin ? loginUrlFor(input.url) : null;
+    await openAppPage(page, loginUrl ?? input.url, { onProgress: (message) => emit("progress", { message }) });
     await sleep(800);
 
     if (input.dismissPopups) {
@@ -282,7 +285,9 @@ export async function runSteps(input: RunInput): Promise<RunResult> {
 
     if (input.login?.email && input.login.password) {
       emit("progress", { message: "Signing in to the app" });
-      const loginResult = await tryLogin(page, input.login.email, input.login.password);
+      const loginResult = await tryLogin(page, input.login.email, input.login.password, {
+        loginUrl: loginUrl ?? undefined,
+      });
       if (loginResult === "no_login_form") {
         const pageSeen = await describeLoginPage(page);
         emit("progress", { message: `No login form found. Page seen: ${pageSeen}` });

@@ -330,10 +330,11 @@ async function visibleCount(page: Page, selector: string): Promise<number> {
  * auth screen. Auth screens (login URL, email/username field, password prompt
  * text) are never treated as signed in.
  */
+const signOutRe = /^\s*(sign out|signout|sign out of|log out|logout|log off|sign off)\s*$/i;
+
 export async function looksSignedIn(page: Page): Promise<boolean> {
   try {
     // Strong positive: a visible sign out / log out control.
-    const signOutRe = /^\s*(sign out|signout|sign out of|log out|logout|log off|sign off)\s*$/i;
     const clickable = page.locator('a, button, [role="button"], [role="link"]');
     const total = Math.min(await clickable.count(), 60);
     for (let i = 0; i < total; i++) {
@@ -389,6 +390,18 @@ export const LOGIN_FORM_WAIT_MS = 15_000;
 
 const signInLinkRe = /^(sign in|log in|login|sign on)$/i;
 
+/**
+ * Login page for an app link: the app link's origin plus "/login".
+ * Falls back to the app link as given when it is not a valid URL.
+ */
+export function loginUrlFor(appUrl: string): string {
+  try {
+    return `${new URL(appUrl).origin}/login`;
+  } catch {
+    return appUrl;
+  }
+}
+
 export interface TryLoginOptions {
   /** Test hook: total time to wait for a login form or a sign-in link. */
   waitMs?: number;
@@ -396,6 +409,8 @@ export interface TryLoginOptions {
   pollMs?: number;
   /** Test hook: reload a still-blank page once after this long. */
   reloadAfterMs?: number;
+  /** Login page to open again after a sign-out fallback (origin + "/login"). */
+  loginUrl?: string;
 }
 
 type Loc = ReturnType<Page["locator"]>;
@@ -497,15 +512,81 @@ async function reloadLoginPage(page: Page): Promise<void> {
   }
 }
 
+/** First visible sign-out control ("Log out", "Sign out", ...), or null. */
+async function findVisibleSignOutControl(page: Page): Promise<Loc | null> {
+  const controls = page.locator('a, button, [role="button"], [role="link"]');
+  const total = Math.min(await controls.count().catch(() => 0), 60);
+  for (let i = 0; i < total; i++) {
+    const el = controls.nth(i);
+    if (!(await el.isVisible().catch(() => false))) continue;
+    const text = ((await el.innerText().catch(() => "")) || "").trim();
+    const aria = ((await el.getAttribute("aria-label").catch(() => null)) || "").trim();
+    if (signOutRe.test(text) || signOutRe.test(aria)) return el;
+  }
+  return null;
+}
+
+/** Clear cookies and local storage for the site (sign-out fallback). */
+async function clearSiteSession(page: Page): Promise<void> {
+  try {
+    await page.context().clearCookies();
+  } catch {
+    /* ignore */
+  }
+  try {
+    await page.evaluate(() => {
+      try {
+        localStorage.clear();
+      } catch {
+        /* ignore */
+      }
+      try {
+        sessionStorage.clear();
+      } catch {
+        /* ignore */
+      }
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
- * Sign in to the target app when login details were supplied. Waits for the
- * page to settle: apps can render a landing page with a "Log in" link first,
- * and the link or the form can appear a moment after load. A cold host can
- * stall the first load for a long time, so the wait is 60 seconds and a still
- * blank page is reloaded once after 20 seconds. Best effort: looks for a
- * visible email/username field, a password field, and a submit button. When no
- * login form appears before the wait runs out, returns "already_signed_in" if
- * the page looks like a signed-in app view, otherwise "no_login_form".
+ * Leave an active session before login: click the app's own sign-out control
+ * and wait for the login page. When no control is found, or it does not lead
+ * to the login page, clear cookies and local storage and open the login page.
+ */
+async function signOutToLogin(page: Page, loginUrl: string | undefined, pollMs: number): Promise<void> {
+  const control = await findVisibleSignOutControl(page);
+  if (control) {
+    await control.click({ timeout: 5_000 }).catch(() => undefined);
+    await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => undefined);
+    await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+    const form = await waitFor(
+      async () => (await findVisiblePassword(page)) ?? (await findVisibleSignInLink(page)),
+      LOGIN_FORM_WAIT_MS,
+      pollMs
+    );
+    if (form) return;
+  }
+  await clearSiteSession(page);
+  if (loginUrl) {
+    await page.goto(loginUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
+  } else {
+    await reloadLoginPage(page);
+  }
+}
+
+/**
+ * Sign in to the target app when login details were supplied. A signed-in
+ * session is signed out first. Waits for the page to settle: the login page
+ * can render the form late, or a landing page with a "Log in" link can show
+ * first. A cold host can stall the first load for a long time, so the wait is
+ * 60 seconds and a still blank page is reloaded once after 20 seconds. Best
+ * effort: looks for a visible email/username field, a password field, and a
+ * submit button. When no login form appears before the wait runs out, returns
+ * "already_signed_in" if the page looks like a signed-in app view, otherwise
+ * "no_login_form".
  */
 export async function tryLogin(
   page: Page,
@@ -517,6 +598,15 @@ export async function tryLogin(
   const pollMs = opts.pollMs ?? LOGIN_POLL_MS;
   const reloadAfterMs = opts.reloadAfterMs ?? LOGIN_RELOAD_AFTER_MS;
   try {
+    // 0. A signed-in session is signed out before the login form is filled.
+    if (
+      !(await findVisiblePassword(page)) &&
+      !(await findVisibleSignInLink(page)) &&
+      (await looksSignedIn(page))
+    ) {
+      await signOutToLogin(page, opts.loginUrl, pollMs);
+    }
+
     // 1. Wait for either a visible password field or a visible sign-in link.
     type Screen = { kind: "password"; input: Loc } | { kind: "link"; link: Loc };
     const deadline = Date.now() + waitMs;

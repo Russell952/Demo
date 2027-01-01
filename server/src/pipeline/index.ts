@@ -21,7 +21,7 @@ import { emptyVideoInfo, normalizeVideoEdits } from "@demo/shared";
 import { createDemo, getDemo, updateDemo, flushAll } from "../store/index.js";
 import { emit } from "../api/events.js";
 import { openBrowser } from "../solari/browser.js";
-import { describeLoginPage, dismissPopups, openAppPage, snapshotPage, tryLogin } from "../demo/page-actions.js";
+import { describeLoginPage, dismissPopups, loginUrlFor, openAppPage, snapshotPage, tryLogin } from "../demo/page-actions.js";
 import { proposeSteps } from "../ai/planner.js";
 import { runSteps, toDemoSteps, type LoginCreds } from "../demo/runner.js";
 import { renderReplayToMp4 } from "../video/render.js";
@@ -98,14 +98,16 @@ export async function startPlanning(demoId: string, opts: PlanningOptions = {}):
     let snapshot;
     try {
       const page = session.page;
-      await openAppPage(page, demo.url, { onProgress: (message) => emit("progress", demoId, { message }) });
+      // Go to the login page directly; login details were supplied.
+      const loginUrl = loginUrlFor(demo.url);
+      await openAppPage(page, loginUrl, { onProgress: (message) => emit("progress", demoId, { message }) });
       await new Promise((r) => setTimeout(r, 900));
       const pre = await dismissPopups(page);
       if (pre.clicked.length > 0) {
         emit("progress", demoId, { message: `Closed popups: ${pre.clicked.join(", ")}` });
       }
       emit("progress", demoId, { message: "Signing in to the app" });
-      const loginResult = await tryLogin(page, creds.email, creds.password);
+      const loginResult = await tryLogin(page, creds.email, creds.password, { loginUrl });
       if (loginResult === "no_login_form") {
         const pageSeen = await describeLoginPage(page);
         emit("progress", demoId, { message: `No login form found. Page seen: ${pageSeen}` });

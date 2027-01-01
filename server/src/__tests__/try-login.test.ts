@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Page } from "patchright-core";
-import { describeLoginPage, tryLogin, waitFor } from "../demo/page-actions.js";
+import { describeLoginPage, loginUrlFor, tryLogin, waitFor } from "../demo/page-actions.js";
 
 /** Fake landing page: the "Log in" link appears after a delay, /login after a click. */
 function makeLandingPage() {
@@ -78,6 +78,110 @@ function makeLandingPage() {
   };
 }
 
+/** Fake signed-in app page: shows a sign-out control (or plain menu buttons). */
+function makeSignedInPage(withSignOutControl: boolean) {
+  let signedIn = true;
+  let signOutClicks = 0;
+  let clearedCookies = false;
+  let clearedStorage = false;
+  let gotoUrl = "";
+  let emailValue = "";
+  let passwordValue = "";
+  let submits = 0;
+
+  const passwordLocator = {
+    count: async () => (signedIn ? 0 : 1),
+    isVisible: async () => !signedIn,
+    fill: async (value: string) => {
+      passwordValue = value;
+    },
+    press: async () => {
+      submits++;
+    },
+    click: async () => undefined,
+  };
+  const signOutButton = {
+    isVisible: async () => signedIn,
+    innerText: async () => "Log out",
+    getAttribute: async () => null,
+    click: async () => {
+      signOutClicks++;
+      signedIn = false;
+    },
+  };
+  const plainButton = {
+    isVisible: async () => signedIn,
+    innerText: async () => "Projects",
+    getAttribute: async () => null,
+    click: async () => undefined,
+  };
+  const signInLink = {
+    isVisible: async () => false,
+    innerText: async () => "Log in",
+    getAttribute: async () => null,
+    click: async () => undefined,
+  };
+  const emailLocator = {
+    count: async () => (signedIn ? 0 : 1),
+    isVisible: async () => !signedIn,
+    fill: async (value: string) => {
+      emailValue = value;
+    },
+  };
+  const submitLocator = {
+    count: async () => 1,
+    click: async () => {
+      submits++;
+    },
+  };
+  const page = {
+    url: () => (signedIn ? "https://app.rayern.com.ng/dashboard" : "https://app.rayern.com.ng/login"),
+    goto: async (url: string) => {
+      gotoUrl = url;
+      signedIn = false;
+      return null;
+    },
+    reload: async () => undefined,
+    context: () => ({
+      clearCookies: async () => {
+        clearedCookies = true;
+        signedIn = false;
+      },
+    }),
+    evaluate: async () => {
+      clearedStorage = true;
+    },
+    locator: (selector: string) => {
+      if (selector.includes('input[type="password"]')) {
+        return { count: passwordLocator.count, nth: () => passwordLocator, first: () => passwordLocator };
+      }
+      if (selector.startsWith("a, button")) {
+        return {
+          filter: () => ({ count: async () => 0, nth: () => signInLink }),
+          count: async () => (signedIn ? 2 : 0),
+          nth: (i: number) => (withSignOutControl && i === 0 ? signOutButton : plainButton),
+        };
+      }
+      if (selector === "body") return { innerText: async () => "Dashboard content ".repeat(20) };
+      if (selector.includes('input[type="email"]')) return { first: () => emailLocator };
+      if (selector.includes('button[type="submit"]')) {
+        return { count: submitLocator.count, first: () => submitLocator };
+      }
+      return {
+        count: async () => 0,
+        nth: () => signInLink,
+        first: () => ({ isVisible: async () => false }),
+        innerText: async () => "",
+      };
+    },
+    waitForLoadState: async () => undefined,
+  };
+  return {
+    page: page as unknown as Page,
+    state: () => ({ signOutClicks, clearedCookies, clearedStorage, gotoUrl, emailValue, passwordValue, submits }),
+  };
+}
+
 /** Fake page that never renders a login form or a sign-in link. */
 function makeBlankPage() {
   const page = {
@@ -124,7 +228,48 @@ describe("waitFor helper", () => {
   });
 });
 
+describe("loginUrlFor", () => {
+  it("builds the login page from the app link's origin plus /login", () => {
+    expect(loginUrlFor("https://app.rayern.com.ng/")).toBe("https://app.rayern.com.ng/login");
+    expect(loginUrlFor("https://app.rayern.com.ng/dashboard?tab=1")).toBe("https://app.rayern.com.ng/login");
+    expect(loginUrlFor("http://localhost:5173")).toBe("http://localhost:5173/login");
+    expect(loginUrlFor("not a url")).toBe("not a url");
+  });
+});
+
 describe("tryLogin", () => {
+  it("signs out of a signed-in page through the app's sign-out control, then signs in", async () => {
+    const { page, state } = makeSignedInPage(true);
+    const result = await tryLogin(page, "user@example.com", "secret-pass", {
+      waitMs: 1_000,
+      pollMs: 15,
+      loginUrl: "https://app.rayern.com.ng/login",
+    });
+    expect(result).toBe("submitted");
+    expect(state().signOutClicks).toBe(1);
+    expect(state().clearedCookies).toBe(false);
+    expect(state().emailValue).toBe("user@example.com");
+    expect(state().passwordValue).toBe("secret-pass");
+    expect(state().submits).toBe(1);
+  });
+
+  it("clears cookies and local storage, then opens /login, when no sign-out control is found", async () => {
+    const { page, state } = makeSignedInPage(false);
+    const result = await tryLogin(page, "user@example.com", "secret-pass", {
+      waitMs: 1_000,
+      pollMs: 15,
+      loginUrl: "https://app.rayern.com.ng/login",
+    });
+    expect(result).toBe("submitted");
+    expect(state().signOutClicks).toBe(0);
+    expect(state().clearedCookies).toBe(true);
+    expect(state().clearedStorage).toBe(true);
+    expect(state().gotoUrl).toBe("https://app.rayern.com.ng/login");
+    expect(state().emailValue).toBe("user@example.com");
+    expect(state().passwordValue).toBe("secret-pass");
+    expect(state().submits).toBe(1);
+  });
+
   it("waits for a delayed Log in link, clicks it, waits for the form, and signs in", async () => {
     const { page, state } = makeLandingPage();
     const result = await tryLogin(page, "user@example.com", "secret-pass", { waitMs: 1_000, pollMs: 15 });
