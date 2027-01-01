@@ -135,11 +135,98 @@ describe("tryLogin", () => {
     expect(state().submits).toBe(1);
   });
 
+  it("reloads a still-blank page once after the reload delay, then signs in", async () => {
+    // Stalled first load: the page is blank until reload() is called once.
+    let reloads = 0;
+    let reloaded = false;
+    let passwordReady = false;
+    let emailValue = "";
+    let passwordValue = "";
+    let submits = 0;
+    const passwordLocator = {
+      count: async () => (passwordReady ? 1 : 0),
+      isVisible: async () => passwordReady,
+      fill: async (value: string) => {
+        passwordValue = value;
+      },
+      press: async () => {
+        submits++;
+      },
+      click: async () => undefined,
+    };
+    const signInLink = {
+      isVisible: async () => reloaded && !passwordReady,
+      click: async () => {
+        passwordReady = true;
+      },
+      innerText: async () => "Log in",
+      getAttribute: async () => null,
+    };
+    const emailLocator = {
+      count: async () => (passwordReady ? 1 : 0),
+      isVisible: async () => passwordReady,
+      fill: async (value: string) => {
+        emailValue = value;
+      },
+    };
+    const submitLocator = {
+      count: async () => 1,
+      click: async () => {
+        submits++;
+      },
+    };
+    const page = {
+      url: () => (passwordReady ? "https://app.rayern.com.ng/login" : "https://app.rayern.com.ng/"),
+      reload: async () => {
+        reloads++;
+        reloaded = true;
+      },
+      locator: (selector: string) => {
+        if (selector.includes('input[type="password"]')) {
+          return { count: passwordLocator.count, nth: () => passwordLocator, first: () => passwordLocator };
+        }
+        if (selector.startsWith("a, button")) {
+          return {
+            filter: () => ({ count: async () => (reloaded ? 1 : 0), nth: () => signInLink }),
+            count: async () => (reloaded ? 1 : 0),
+            nth: () => signInLink,
+          };
+        }
+        if (selector === "body") return { innerText: async () => (reloaded ? "Welcome" : "") };
+        if (selector.includes('input[type="email"]')) return { first: () => emailLocator };
+        if (selector.includes('button[type="submit"]')) {
+          return { count: submitLocator.count, first: () => submitLocator };
+        }
+        return {
+          count: async () => 0,
+          nth: () => signInLink,
+          first: () => ({ isVisible: async () => false }),
+          innerText: async () => "",
+        };
+      },
+      waitForLoadState: async () => undefined,
+    };
+    const result = await tryLogin(page as unknown as Page, "user@example.com", "secret-pass", {
+      waitMs: 1_000,
+      pollMs: 15,
+      reloadAfterMs: 50,
+    });
+    expect(result).toBe("submitted");
+    expect(reloads).toBe(1);
+    expect(emailValue).toBe("user@example.com");
+    expect(passwordValue).toBe("secret-pass");
+    expect(submits).toBe(1);
+  });
+
   it("returns no_login_form after the wait when nothing appears, and reports the page seen", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       const page = makeBlankPage();
-      const result = await tryLogin(page, "user@example.com", "secret-pass", { waitMs: 60, pollMs: 15 });
+      const result = await tryLogin(page, "user@example.com", "secret-pass", {
+        waitMs: 60,
+        pollMs: 15,
+        reloadAfterMs: 20,
+      });
       expect(result).toBe("no_login_form");
       const summary = await describeLoginPage(page);
       expect(summary).toBe("https://app.rayern.com.ng/");

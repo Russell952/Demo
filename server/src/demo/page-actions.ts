@@ -379,9 +379,13 @@ export async function looksSignedIn(page: Page): Promise<boolean> {
 }
 
 /** How long to wait for a login form or a sign-in link to appear. */
-export const LOGIN_WAIT_MS = 15_000;
+export const LOGIN_WAIT_MS = 60_000;
 /** Pause between checks while waiting for the login form. */
 export const LOGIN_POLL_MS = 300;
+/** Reload a still-blank page once after this long, inside the same wait budget. */
+export const LOGIN_RELOAD_AFTER_MS = 20_000;
+/** How long to wait for the password field after clicking the sign-in link. */
+export const LOGIN_FORM_WAIT_MS = 15_000;
 
 const signInLinkRe = /^(sign in|log in|login|sign on)$/i;
 
@@ -390,6 +394,8 @@ export interface TryLoginOptions {
   waitMs?: number;
   /** Test hook: pause between checks. */
   pollMs?: number;
+  /** Test hook: reload a still-blank page once after this long. */
+  reloadAfterMs?: number;
 }
 
 type Loc = ReturnType<Page["locator"]>;
@@ -466,14 +472,40 @@ export async function describeLoginPage(page: Page): Promise<string> {
   return `${where} (visible buttons and links: ${labels.map((l) => `"${l}"`).join(", ")})`;
 }
 
+/** True when the page shows no visible content at all (or cannot be read yet). */
+async function looksBlank(page: Page): Promise<boolean> {
+  try {
+    const controls = await visibleCount(page, 'a, button, [role="button"], [role="link"]');
+    if (controls > 0) return false;
+    const text = ((await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "")) || "").trim();
+    return text.length === 0;
+  } catch {
+    return true;
+  }
+}
+
+/** Reload the same page once after a stalled blank load. Errors are ignored. */
+async function reloadLoginPage(page: Page): Promise<void> {
+  try {
+    if (typeof page.reload === "function") {
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+    } else {
+      await page.goto(page.url(), { waitUntil: "domcontentloaded", timeout: 30_000 });
+    }
+  } catch {
+    /* keep waiting inside the same budget */
+  }
+}
+
 /**
  * Sign in to the target app when login details were supplied. Waits for the
  * page to settle: apps can render a landing page with a "Log in" link first,
- * and the link or the form can appear a moment after load. Best effort: looks
- * for a visible email/username field, a password field, and a submit button.
- * When no login form appears before the wait runs out, returns
- * "already_signed_in" if the page looks like a signed-in app view, otherwise
- * "no_login_form".
+ * and the link or the form can appear a moment after load. A cold host can
+ * stall the first load for a long time, so the wait is 60 seconds and a still
+ * blank page is reloaded once after 20 seconds. Best effort: looks for a
+ * visible email/username field, a password field, and a submit button. When no
+ * login form appears before the wait runs out, returns "already_signed_in" if
+ * the page looks like a signed-in app view, otherwise "no_login_form".
  */
 export async function tryLogin(
   page: Page,
@@ -483,23 +515,45 @@ export async function tryLogin(
 ): Promise<LoginResult> {
   const waitMs = opts.waitMs ?? LOGIN_WAIT_MS;
   const pollMs = opts.pollMs ?? LOGIN_POLL_MS;
+  const reloadAfterMs = opts.reloadAfterMs ?? LOGIN_RELOAD_AFTER_MS;
   try {
     // 1. Wait for either a visible password field or a visible sign-in link.
     type Screen = { kind: "password"; input: Loc } | { kind: "link"; link: Loc };
-    const screen = await waitFor<Screen>(async () => {
+    const deadline = Date.now() + waitMs;
+    let reloaded = false;
+    let screen: Screen | null = null;
+    for (;;) {
       const input = await findVisiblePassword(page);
-      if (input) return { kind: "password", input };
+      if (input) {
+        screen = { kind: "password", input };
+        break;
+      }
       const link = await findVisibleSignInLink(page);
-      if (link) return { kind: "link", link };
-      return null;
-    }, waitMs, pollMs);
+      if (link) {
+        screen = { kind: "link", link };
+        break;
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      // A stalled first load shows nothing. Reload once, then keep waiting.
+      if (!reloaded && waitMs - left >= reloadAfterMs && (await looksBlank(page))) {
+        reloaded = true;
+        await reloadLoginPage(page);
+        continue;
+      }
+      await new Promise((r) => setTimeout(r, Math.min(pollMs, left)));
+    }
 
     // 2. Click the sign-in link, then wait for the login form to render.
     let passwordInput: Loc | null = null;
     if (screen?.kind === "link") {
       await screen.link.click({ timeout: 5_000 }).catch(() => undefined);
       await page.waitForLoadState("domcontentloaded", { timeout: 8_000 }).catch(() => undefined);
-      passwordInput = await waitFor(() => findVisiblePassword(page), waitMs, pollMs);
+      passwordInput = await waitFor(
+        () => findVisiblePassword(page),
+        Math.min(waitMs, LOGIN_FORM_WAIT_MS),
+        pollMs
+      );
     } else if (screen?.kind === "password") {
       passwordInput = screen.input;
     }
