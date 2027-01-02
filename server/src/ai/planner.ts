@@ -22,9 +22,10 @@ Return ONLY JSON: {"steps":[{"label":"...","action":"click|type|select|wait|scro
 
 Rules:
 - action is one of: click, type, select, wait, scroll.
-- target MUST be copied exactly from the provided elements[].selector list for click/type/select. Use "page" for wait and scroll, or a selector from the list to scroll to a specific element.
+- target MUST be copied exactly from the provided elements[].selector list for click/type/select. Use "page" for wait and scroll, or a selector from the list to scroll to a specific element. Never click a control that is not in elements[] (for example an invented "View all" link).
 - value: the text to type for type, the option value or label for select, milliseconds for wait (500-5000), pixels for scroll (e.g. 400). Use "" for click.
-- verify: a check that must come from the page snapshot. Either quote visible text exactly as it appears in visibleText (1-5 words), or write "selector:" followed by a selector copied exactly from elements[].selector. Use "" if nothing should be checked. Never invent text, roles, or selectors that are not in the snapshot.
+- verify: a check that must come from the page snapshot. Either quote visible text exactly as it appears in visibleText (1-5 words), or write "selector:" followed by a selector copied exactly from elements[].selector. Use "" if nothing should be checked. Never invent text, roles, selectors, empty-state messages, or counts that are not in the snapshot (for example "0 No projects yet").
+- For the Rayern app (dashboard, Clients, Projects, Tasks, Deliverables, Documents, Meetings): prefer the real sidebar navigation links that appear in elements[]. Do not invent "View all" links or extra buttons. After a navigation click, use "" for verify unless the destination text is already in the snapshot.
 - label is a short caption shown in the video (max 70 characters), for example "Add the client Acme Ltd".
 - Use realistic sample data in values (names, titles, emails). Do not use real personal data.
 - Recording starts on the signed-in dashboard after login. Never plan login steps: do not type into email or password fields and do not click Sign in, Log in, or similar submit controls.`;
@@ -130,6 +131,54 @@ export function parseJsonLoose(text: string): unknown {
 }
 
 const VERIFY_SELECTOR_PREFIX = "selector:";
+
+/** Text name from a `text="..."` target, or null. */
+function textTargetName(target: string): string | null {
+  const t = target.trim();
+  if (!/^text\s*=/i.test(t)) return null;
+  let name = t.slice(t.indexOf("=") + 1).trim();
+  if ((name.startsWith('"') && name.endsWith('"')) || (name.startsWith("'") && name.endsWith("'"))) {
+    name = name.slice(1, -1);
+  }
+  return name.trim() || null;
+}
+
+/** Name from a `role=link[name="..."]` target, or null. */
+function roleTargetName(target: string): string | null {
+  const m = target.trim().match(/^role\s*=\s*[a-z]+\s*\[\s*name\s*=\s*["']?([^"'\]]+)["']?\s*\]/i);
+  return m ? m[1].trim() : null;
+}
+
+/** True when a target looks like a CSS selector rather than plain text. */
+function looksLikeSelector(target: string): boolean {
+  return /[#.[>:=]/.test(target) || /^[a-z][a-z0-9-]*\s/i.test(target);
+}
+
+/**
+ * Map a model target to an observed element selector. Returns the same target
+ * when it is already observed, an observed element selector when the text,
+ * name, or href matches one, or null when the page never showed it.
+ */
+function repairTarget(rawTarget: string, snapshot: PageSnapshot): string | null {
+  const elements = snapshot.elements ?? [];
+  const target = rawTarget.trim();
+  if (elements.length === 0) return target;
+  if (elements.some((e) => e.selector === target)) return target;
+  const name = textTargetName(target) ?? roleTargetName(target) ?? (looksLikeSelector(target) ? null : target);
+  if (!name) return null;
+  const norm = normalizeForMatch(name);
+  if (!norm) return null;
+  const equals = elements.find(
+    (e) => normalizeForMatch(e.text) === norm || normalizeForMatch(e.ariaLabel ?? "") === norm
+  );
+  if (equals) return equals.selector;
+  const partial = elements.find((e) => {
+    const t = normalizeForMatch(e.text);
+    const a = normalizeForMatch(e.ariaLabel ?? "");
+    return Boolean((t && (t.includes(norm) || norm.includes(t))) || (a && (a.includes(norm) || norm.includes(a))));
+  });
+  return partial ? partial.selector : null;
+}
 
 function normalizeForMatch(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
@@ -263,6 +312,7 @@ export function validatePlanSteps(raw: unknown, snapshot?: PageSnapshot): PlanSt
   }
   const steps: PlanStep[] = [];
   let removedLoginSteps = 0;
+  const droppedTargets: string[] = [];
   for (const [i, item] of obj.steps.entries()) {
     if (item === null || typeof item !== "object") throw new Error(`steps[${i}] is not an object`);
     const s = item as Record<string, unknown>;
@@ -276,6 +326,20 @@ export function validatePlanSteps(raw: unknown, snapshot?: PageSnapshot): PlanSt
     }
     if (!target) throw new Error(`steps[${i}].target is required`);
     if (target.length > 300) throw new Error(`steps[${i}].target is too long`);
+    // Only act on elements the planner actually saw on the page.
+    const needsObservedTarget =
+      action === "click" ||
+      action === "type" ||
+      action === "select" ||
+      (action === "scroll" && target !== "page");
+    if (snapshot && needsObservedTarget) {
+      const repaired = repairTarget(target, snapshot);
+      if (!repaired) {
+        droppedTargets.push(target.slice(0, 60));
+        continue;
+      }
+      target = repaired;
+    }
     const rawValue = s.value === undefined || s.value === null ? "" : String(s.value);
     let value: string | null = rawValue.trim() === "" ? null : rawValue;
     if (action === "type" || action === "select") {
@@ -315,7 +379,10 @@ export function validatePlanSteps(raw: unknown, snapshot?: PageSnapshot): PlanSt
       `The plan had ${removedLoginSteps} login step(s), which were removed. Only ${steps.length} valid steps remain; expected 5 to 10.`
     );
   }
-  if (steps.length < 5) throw new Error(`Expected 5 to 10 steps, got ${steps.length}`);
+  if (steps.length < 5) {
+    const dropped = droppedTargets.length > 0 ? ` (dropped targets not on the observed page: ${droppedTargets.join(", ")})` : "";
+    throw new Error(`Expected 5 to 10 steps, got ${steps.length}${dropped}`);
+  }
   if (steps.length > 10) throw new Error(`Expected 5 to 10 steps, got ${steps.length}`);
   return steps;
 }
