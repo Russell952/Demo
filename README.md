@@ -74,18 +74,25 @@ Create a `.env` in the repo root (or `server/.env`). See `.env.example`.
 
 ## Browser for video rendering
 
-Video rendering and the local test driver use the Chromium build that
-`patchright-core` (version 1.62.2) expects. `patchright-core` does not download a
-browser on `npm install`, so `npm run setup` also installs Chromium and checks
-that it starts:
+Video rendering and the local test driver use the Chromium builds that
+`patchright-core` (version 1.62.2) expects: the full Chromium build, and the
+Chromium headless shell. A headless launch uses the headless shell. The
+`chromium.executablePath()` helper returns the full Chromium path, not the
+headless shell path, so both builds are installed and checked.
 
-- `server/scripts/install-browser.mjs` runs `patchright-core install chromium`.
-  The browser goes to the default cache: `~/.cache/ms-playwright` locally, and
+`patchright-core` does not download a browser on `npm install`, so
+`npm run setup` also installs both builds and checks that they start:
+
+- `server/scripts/install-browser.mjs` runs `patchright-core install chromium`
+  and `patchright-core install chromium-headless-shell`. The builds go to the
+  default cache: `~/.cache/ms-playwright` locally, and
   `/opt/render/.cache/ms-playwright` on Render. No extra environment variable is
   needed. `npm run browser:install` runs just this step.
-- `server/scripts/check-browser.mjs` launches the browser. If the binary is
-  missing, or cannot start because a system library is missing, the command
-  fails with a clear error. `npm run browser:check` runs just this step.
+- `server/scripts/check-browser.mjs` checks that both executables exist and then
+  launches the headless shell. If an executable is missing, the command fails
+  and prints the exact missing path. If the browser cannot start because a
+  system library is missing, the command also fails with a clear error.
+  `npm run browser:check` runs just this step.
 
 On Render, set the Build Command to `npm install && npm run build` (or keep
 `npm run setup && npm run build`). `npm install` triggers `npm run setup` through
