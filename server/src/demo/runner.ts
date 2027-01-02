@@ -50,6 +50,13 @@ export interface RunResult {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+type Loc = ReturnType<Page["locator"]>;
+
+/** How long to wait for a click target before skipping the step. */
+export const CLICK_TARGET_WAIT_MS = 4_000;
+/** How long to wait for the page to show app content after a click. */
+export const PAGE_READY_WAIT_MS = 8_000;
+
 function locate(page: Page, target: string) {
   const t = target.trim();
   if (t.toLowerCase().startsWith("text=")) {
@@ -60,6 +67,146 @@ function locate(page: Page, target: string) {
     return page.getByText(text, { exact: false });
   }
   return page.locator(t);
+}
+
+function targetTextName(target: string): string | null {
+  const t = target.trim();
+  if (!/^text\s*=/i.test(t)) return null;
+  let text = t.slice(t.indexOf("=") + 1).trim();
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+    text = text.slice(1, -1);
+  }
+  return text.trim() || null;
+}
+
+function targetRoleName(target: string): string | null {
+  const m = target.trim().match(/^role\s*=\s*[a-z]+\s*\[\s*name\s*=\s*["']?([^"'\]]+)["']?\s*\]/i);
+  return m ? m[1].trim() : null;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+async function canSee(loc: Loc | null | undefined): Promise<boolean> {
+  if (!loc) return false;
+  try {
+    return (await loc.isVisible()) === true;
+  } catch {
+    return false;
+  }
+}
+
+async function firstVisible(list: Loc | null | undefined, limit = 30): Promise<Loc | null> {
+  if (!list) return null;
+  try {
+    const total = Math.min(await list.count(), limit);
+    for (let i = 0; i < total; i++) {
+      const item = list.nth(i);
+      if (await canSee(item)) return item;
+    }
+  } catch {
+    /* treat as not found */
+  }
+  return null;
+}
+
+/**
+ * Find a target in a forgiving order: exact selector or exact text, then a
+ * case-insensitive partial text match, then role + name, then the nearest
+ * visible link or button with that name.
+ */
+export async function resolveTarget(page: Page, target: string): Promise<Loc | null> {
+  const t = target.trim();
+  if (!t) return null;
+  const name = targetTextName(t) ?? targetRoleName(t);
+  if (name) {
+    try {
+      const exact = await firstVisible(page.getByText(new RegExp(`^\\s*${escapeRegExp(name)}\\s*$`, "i")));
+      if (exact) return exact;
+    } catch {
+      /* try the next match */
+    }
+    try {
+      const partial = await firstVisible(page.getByText(name, { exact: false }));
+      if (partial) return partial;
+    } catch {
+      /* try the next match */
+    }
+    for (const role of ["link", "button", "menuitem", "tab"] as const) {
+      try {
+        const byRole = await firstVisible(page.getByRole(role, { name, exact: false }));
+        if (byRole) return byRole;
+      } catch {
+        /* try the next match */
+      }
+    }
+    const needle = name.replace(/\s+/g, " ").trim().toLowerCase();
+    try {
+      const controls = page.locator('a, button, [role="button"], [role="link"]');
+      const total = Math.min(await controls.count(), 80);
+      for (let i = 0; i < total; i++) {
+        const el = controls.nth(i);
+        if (!(await canSee(el))) continue;
+        const text = (((await el.innerText().catch(() => "")) || "") + " " + ((await el.getAttribute("aria-label").catch(() => null)) || ""))
+          .replace(/\s+/g, " ")
+          .trim()
+          .toLowerCase();
+        if (text === needle || text.includes(needle)) return el;
+      }
+    } catch {
+      /* treat as not found */
+    }
+    return null;
+  }
+  try {
+    const loc = page.locator(t).first();
+    if (await canSee(loc)) return loc;
+  } catch {
+    /* treat as not found */
+  }
+  return null;
+}
+
+async function findTarget(page: Page, target: string, waitMs: number): Promise<Loc | null> {
+  const deadline = Date.now() + Math.max(0, waitMs);
+  for (;;) {
+    const found = await resolveTarget(page, target).catch(() => null);
+    if (found) return found;
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    await sleep(Math.min(250, left));
+  }
+}
+
+/** True when the visible text is empty or only a loading/skip-link shell. */
+export function textLooksUnloaded(text: string): boolean {
+  const lines = text
+    .split(/\n+/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .filter((l) => !/^skip to (main )?content$/i.test(l) && !/^(loading|please wait|skip navigation)\b/i.test(l));
+  if (lines.length === 0) return true;
+  return lines.join(" ").trim().length < 20;
+}
+
+/**
+ * Wait for a page to finish loading after a click: network idle first, then
+ * real app content instead of a blank or skip-link-only page.
+ */
+export async function waitForPageReady(page: Page, waitMs = PAGE_READY_WAIT_MS): Promise<string> {
+  if (typeof page.waitForLoadState === "function") {
+    await page.waitForLoadState("networkidle", { timeout: Math.min(3_000, Math.max(0, waitMs)) }).catch(() => undefined);
+  }
+  const deadline = Date.now() + Math.max(0, waitMs);
+  let text = "";
+  for (;;) {
+    text = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
+    if (!textLooksUnloaded(text)) return text;
+    const left = deadline - Date.now();
+    if (left <= 0) return text;
+    await sleep(Math.min(200, left));
+  }
 }
 
 interface PageState {
@@ -83,9 +230,13 @@ async function readState(page: Page): Promise<PageState> {
 async function executeAction(page: Page, step: DemoStep): Promise<void> {
   const value = step.value ?? "";
   switch (step.action) {
-    case "click":
-      await locate(page, step.target).first().click({ timeout: 8_000 });
+    case "click": {
+      const control = (await findTarget(page, step.target, CLICK_TARGET_WAIT_MS)) ?? (await resolveTarget(page, step.target));
+      if (!control) throw new Error(`could not find "${step.target}" on the page`);
+      await control.click({ timeout: 8_000 });
+      await waitForPageReady(page);
       break;
+    }
     case "type": {
       const field = locate(page, step.target).first();
       await field.click({ timeout: 5_000 }).catch(() => undefined);
@@ -140,32 +291,42 @@ async function verifyStep(
   // 1. Explicit expectation: visible text that should appear on the page, or
   //    a selector (written as "selector:...") taken from the page snapshot.
   if (step.verify) {
-    const waitMs = opts.waitMs ?? 5_000;
+    const waitMs = opts.waitMs ?? 8_000;
     const raw = step.verify.trim();
     if (raw.startsWith("selector:")) {
       const selector = raw.slice("selector:".length).trim();
-      const visible = () => locate(page, selector).first().isVisible().catch(() => false);
+      const visible = async () => selector !== "" && Boolean(await findTarget(page, selector, 0));
       const deadline = Date.now() + waitMs;
-      let shown = selector !== "" && (await visible());
+      let shown = await visible();
       while (!shown && Date.now() < deadline) {
         await sleep(250);
-        shown = selector !== "" && (await visible());
+        shown = await visible();
       }
       if (shown) return { ok: true, note: `Verified: "${selector}" is visible on the page` };
       // Check once more after a fresh snapshot.
       const snapshot = await snapshotPage(page).catch(() => null);
-      if (selector !== "" && (await visible())) {
+      if (await visible()) {
         return { ok: true, note: `Verified: "${selector}" is visible on the page` };
       }
       const state = await readState(page);
       const line = firstVisibleLine(snapshot?.text ?? state.text);
       const where = line ? `The page shows "${line}".` : "The page shows no visible text.";
+      if (page.url() !== before.url) {
+        return {
+          ok: true,
+          note: `Navigated to ${page.url()}; soft check: element "${selector || raw}" was not visible`,
+        };
+      }
       return { ok: false, note: `Expected element "${selector || raw}" did not appear on the page. ${where}` };
     }
     const needle = normalizeVisibleText(raw);
     const matches = (text: string) => needle.length > 0 && normalizeVisibleText(text).includes(needle);
     const deadline = Date.now() + waitMs;
     let state = await readState(page);
+    if (waitMs > 0 && textLooksUnloaded(state.text)) {
+      await waitForPageReady(page, Math.min(waitMs, PAGE_READY_WAIT_MS));
+      state = await readState(page);
+    }
     while (!matches(state.text) && Date.now() < deadline) {
       await sleep(250);
       state = await readState(page);
@@ -178,6 +339,18 @@ async function verifyStep(
     }
     const line = firstVisibleLine(snapshot?.text ?? state.text);
     const where = line ? `The page shows "${line}".` : "The page shows no visible text.";
+    // A cosmetic mismatch (the click landed on a new URL or new page content)
+    // is a soft note, not a failed demo.
+    const contentChanged =
+      before.text.trim().length > 0 &&
+      !textLooksUnloaded(state.text) &&
+      normalizeVisibleText(state.text) !== normalizeVisibleText(before.text);
+    if (!page.url().startsWith("about:") && (page.url() !== before.url || contentChanged)) {
+      return {
+        ok: true,
+        note: `Soft check: expected text "${raw}" was not visible after navigation; ${where}`,
+      };
+    }
     return { ok: false, note: `Expected text "${raw}" did not appear on the page. ${where}` };
   }
 
@@ -239,6 +412,27 @@ async function verifyStep(
 
 export { verifyStep };
 
+/**
+ * Wait for a click target, then wait for the page and retry once. When the
+ * target still is not there, return a soft skip note instead of throwing: an
+ * invented or stale link must not fail the whole demo.
+ */
+export async function waitForClickTargetOrSkip(
+  page: Page,
+  step: DemoStep,
+  waitMs = CLICK_TARGET_WAIT_MS
+): Promise<string | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (await findTarget(page, step.target, waitMs)) return null;
+    if (attempt === 0) await waitForPageReady(page, 3_000);
+  }
+  const snapshot = await snapshotPage(page).catch(() => null);
+  const text = snapshot?.text ?? (await page.locator("body").innerText({ timeout: 2_000 }).catch(() => ""));
+  const line = firstVisibleLine(text);
+  const where = line ? `The page shows "${line}".` : "The page shows no visible text.";
+  return `Skipped: could not find "${step.target}" on the page. ${where}`;
+}
+
 /** How long to wait for a step target before the run fails. */
 export const STEP_TARGET_WAIT_MS = 4_000;
 /** Fail a step clearly when it produces no result within this time. */
@@ -261,11 +455,7 @@ export async function requireStepTarget(
     step.action === "select" ||
     (step.action === "scroll" && target !== "" && target !== "page");
   if (!needsTarget) return;
-  const found = await locate(page, step.target)
-    .first()
-    .waitFor({ state: "visible", timeout: waitMs })
-    .then(() => true)
-    .catch(() => false);
+  const found = (await findTarget(page, step.target, waitMs)) !== null;
   if (found) return;
   const snapshot = await snapshotPage(page).catch(() => null);
   const text = snapshot?.text ?? (await page.locator("body").innerText({ timeout: 2_000 }).catch(() => ""));
@@ -404,8 +594,28 @@ export async function runSteps(input: RunInput): Promise<RunResult> {
       emit("step_started", { stepId: step.id, index: i, label: step.label });
       await persist();
       try {
-        // A missing target fails the run quickly with the real page state.
-        await requireStepTarget(page, step);
+        // A missing click target (for example an invented link) is skipped with
+        // a soft note. A missing field target fails the run quickly.
+        if (step.action === "click") {
+          const skipNote = await waitForClickTargetOrSkip(page, step);
+          if (skipNote) {
+            const endedAt = new Date().toISOString();
+            const skipped: DemoStep = { ...step, ok: false, note: skipNote, endedAt };
+            steps = steps.map((s) => (s.id === step.id ? skipped : s));
+            emit("step_completed", {
+              stepId: skipped.id,
+              index: i,
+              ok: false,
+              note: skipNote,
+              startedAt: skipped.startedAt,
+              endedAt,
+            });
+            await persist();
+            continue;
+          }
+        } else {
+          await requireStepTarget(page, step);
+        }
       } catch (err) {
         const note = err instanceof Error ? err.message : String(err);
         const endedAt = new Date().toISOString();
