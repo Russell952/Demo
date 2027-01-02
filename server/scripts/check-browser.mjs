@@ -1,19 +1,24 @@
 /**
- * Fail the build loudly when the Chromium builds for patchright-core are
- * missing or cannot start. Run after install-browser.mjs, in the build step.
+ * Fail the build loudly when the Chromium builds or ffmpeg for patchright-core
+ * are missing or cannot start. Run after install-browser.mjs, in the build step.
  *
  * A headless launch uses the Chromium headless shell, not the full Chromium
- * executable that chromium.executablePath() returns. Check both executables,
- * then launch headless to catch missing system libraries.
+ * executable that chromium.executablePath() returns. Check both executables
+ * and ffmpeg, then launch headless to catch missing system libraries.
+ *
+ * The default folder is `<repo>/.playwright-browsers`, inside the repo checkout.
+ * If PLAYWRIGHT_BROWSERS_PATH is set, it is used instead.
  */
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const env = { ...process.env };
-if (process.env.RENDER && !env.PLAYWRIGHT_BROWSERS_PATH && env.HOME !== "/opt/render") {
-  env.PLAYWRIGHT_BROWSERS_PATH = "/opt/render/.cache/ms-playwright";
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
+  process.env.PLAYWRIGHT_BROWSERS_PATH = join(repoRoot, ".playwright-browsers");
 }
-if (env.PLAYWRIGHT_BROWSERS_PATH) process.env.PLAYWRIGHT_BROWSERS_PATH = env.PLAYWRIGHT_BROWSERS_PATH;
+console.log(`[browser-check] Browsers folder: ${process.env.PLAYWRIGHT_BROWSERS_PATH}`);
 
 const require = createRequire(import.meta.url);
 const { chromium } = await import("patchright-core");
@@ -23,6 +28,7 @@ const { registry } = registryModule;
 const executables = {
   chromium: chromium.executablePath(),
   "chromium-headless-shell": registry.findExecutable("chromium-headless-shell").executablePath(),
+  ffmpeg: registry.findExecutable("ffmpeg").executablePath(),
 };
 
 for (const [name, executable] of Object.entries(executables)) {

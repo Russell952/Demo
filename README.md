@@ -74,25 +74,36 @@ Create a `.env` in the repo root (or `server/.env`). See `.env.example`.
 
 ## Browser for video rendering
 
-Video rendering and the local test driver use the Chromium builds that
-`patchright-core` (version 1.62.2) expects: the full Chromium build, and the
-Chromium headless shell. A headless launch uses the headless shell. The
-`chromium.executablePath()` helper returns the full Chromium path, not the
+Video rendering and the local test driver use the Chromium builds and ffmpeg
+that `patchright-core` (version 1.62.2) expects: the full Chromium build, the
+Chromium headless shell, and ffmpeg. A headless launch uses the headless shell.
+The `chromium.executablePath()` helper returns the full Chromium path, not the
 headless shell path, so both builds are installed and checked.
 
-`patchright-core` does not download a browser on `npm install`, so
-`npm run setup` also installs both builds and checks that they start:
+The builds live in `<repo>/.playwright-browsers` by default. This folder is
+inside the repo checkout, so the builds are still there when the server runs
+(Render keeps only the repo directory between the build step and runtime). The
+folder is in `.gitignore`. If `PLAYWRIGHT_BROWSERS_PATH` is set, it is used
+instead. `loadEnv.ts` sets the default at server startup before
+`patchright-core` loads; the scripts below use the same default.
 
-- `server/scripts/install-browser.mjs` runs `patchright-core install chromium`
-  and `patchright-core install chromium-headless-shell`. The builds go to the
-  default cache: `~/.cache/ms-playwright` locally, and
-  `/opt/render/.cache/ms-playwright` on Render. No extra environment variable is
-  needed. `npm run browser:install` runs just this step.
-- `server/scripts/check-browser.mjs` checks that both executables exist and then
-  launches the headless shell. If an executable is missing, the command fails
-  and prints the exact missing path. If the browser cannot start because a
+`patchright-core` does not download a browser on `npm install`, so
+`npm run setup` also installs the builds and checks that they start:
+
+- `server/scripts/install-browser.mjs` runs `patchright-core install chromium`,
+  `chromium-headless-shell`, and `ffmpeg` into the folder above. No extra
+  environment variable is needed. `npm run browser:install` runs just this step.
+- `server/scripts/check-browser.mjs` checks that all three executables exist and
+  then launches the headless shell. If an executable is missing, the command
+  fails and prints the exact missing path. If the browser cannot start because a
   system library is missing, the command also fails with a clear error.
   `npm run browser:check` runs just this step.
+
+At startup the server logs the resolved browsers folder and the headless shell
+path. If the shell is missing, the server stops with a clear error. Video
+rendering uses the ffmpeg from the same browsers folder when `FFMPEG_PATH` is
+not set; if no ffmpeg is found, the render fails with one clear error that
+names the missing binary.
 
 On Render, set the Build Command to `npm install && npm run build` (or keep
 `npm run setup && npm run build`). `npm install` triggers `npm run setup` through
@@ -137,7 +148,8 @@ not a test of the Solari service itself.
 | `MONGODB_DB_NAME` | Database name (default `demo`) |
 | `B2_KEY_ID`, `B2_APPLICATION_KEY`, `B2_BUCKET_NAME`, `B2_ENDPOINT`, `B2_REGION` | S3-compatible artifact storage (B2, R2, AWS S3) |
 | `DEMO_DATA_DIR` | Local artifact directory when S3-compatible storage is not set |
-| `FFMPEG_PATH` | ffmpeg binary (default `ffmpeg`) |
+| `PLAYWRIGHT_BROWSERS_PATH` | Optional: browsers folder (default `<repo>/.playwright-browsers`) |
+| `FFMPEG_PATH` | Optional: ffmpeg binary (default: ffmpeg from the browsers folder, else `ffmpeg`) |
 | `DEMO_SESSION_SECRET` | Session cookie signing secret (required in production) |
 | `DEMO_SESSION_TTL_HOURS` | Session lifetime (default 720) |
 | `DEMO_API_TOKEN` / `DEMO_API_TOKENS` | Optional bearer tokens for API access |

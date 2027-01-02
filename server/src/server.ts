@@ -1,7 +1,9 @@
 /**
  * Demo server entry point.
  */
-import { config, validateConfig } from "./config/index.js";
+import { existsSync } from "fs";
+import { createRequire } from "module";
+import { config, defaultBrowsersPath, validateConfig } from "./config/index.js";
 import { buildApp } from "./app.js";
 import { closeAllClients } from "./solari/client.js";
 import { preloadUsers } from "./auth/users.js";
@@ -23,7 +25,26 @@ function recoverOrphanedDemos(): void {
   }
 }
 
+/** Log the browser folder once and stop early if the headless shell is missing. */
+function checkBrowsersForVideo(): void {
+  const browsersDir = process.env.PLAYWRIGHT_BROWSERS_PATH || defaultBrowsersPath();
+  const require = createRequire(import.meta.url);
+  const { registry: registryModule } = require("patchright-core/lib/coreBundle");
+  const shellPath: string = registryModule.registry
+    .findExecutable("chromium-headless-shell")
+    .executablePath();
+  console.log(`🖥️  Browsers folder: ${browsersDir}`);
+  console.log(`🖥️  Chromium headless shell: ${shellPath}`);
+  if (!existsSync(shellPath)) {
+    console.error(
+      `❌ Video rendering cannot work: Chromium headless shell is missing at ${shellPath}. Run "npm run browser:install" and redeploy.`
+    );
+    process.exit(1);
+  }
+}
+
 async function main() {
+  checkBrowsersForVideo();
   try {
     validateConfig();
   } catch (e) {

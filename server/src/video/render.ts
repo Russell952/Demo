@@ -7,8 +7,9 @@
  */
 import { spawn } from "child_process";
 import { once } from "events";
+import { existsSync } from "fs";
 import { mkdir } from "fs/promises";
-import { dirname } from "path";
+import { dirname, isAbsolute } from "path";
 import { chromium } from "patchright-core";
 import type { DemoStep, VideoEdits } from "@demo/shared";
 import { config } from "../config/index.js";
@@ -50,8 +51,15 @@ export async function renderReplayToMp4(input: RenderInput): Promise<RenderResul
 
   await mkdir(dirname(input.outputPath), { recursive: true });
 
+  const ffmpegPath = config.ffmpegPath;
+  if (isAbsolute(ffmpegPath) && !existsSync(ffmpegPath)) {
+    throw new Error(
+      `Video render failed: ffmpeg binary is missing at ${ffmpegPath}. Run "npm run browser:install" or set FFMPEG_PATH.`
+    );
+  }
+
   const ff = spawn(
-    config.ffmpegPath,
+    ffmpegPath,
     [
       "-y",
       "-f", "image2pipe",
@@ -72,7 +80,11 @@ export async function renderReplayToMp4(input: RenderInput): Promise<RenderResul
     if (ffStderr.length < 4000) ffStderr += d.toString();
   });
   const ffExit = new Promise<number>((resolve, reject) => {
-    ff.on("error", reject);
+    ff.on("error", (err) =>
+      reject(
+        new Error(`Video render failed: ffmpeg binary is missing or could not start (${ffmpegPath}): ${err.message}`)
+      )
+    );
     ff.on("close", (code) => resolve(code ?? -1));
   });
 

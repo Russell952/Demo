@@ -1,5 +1,37 @@
 import { randomBytes } from "crypto";
+import { existsSync, readdirSync } from "fs";
 import { join } from "path";
+import { fileURLToPath } from "url";
+
+/** Default browser folder inside the repo checkout (same as loadEnv.ts). */
+export function defaultBrowsersPath(): string {
+  return join(fileURLToPath(new URL("../../..", import.meta.url)), ".playwright-browsers");
+}
+
+/** Use FFMPEG_PATH when set, else the ffmpeg that patchright installed, else system ffmpeg. */
+function resolveFfmpegPath(): string {
+  if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
+  const browsersDir = process.env.PLAYWRIGHT_BROWSERS_PATH || defaultBrowsersPath();
+  const binary =
+    process.platform === "win32"
+      ? "ffmpeg-win64.exe"
+      : process.platform === "darwin"
+        ? "ffmpeg-mac"
+        : "ffmpeg-linux";
+  try {
+    const dirs = readdirSync(browsersDir)
+      .filter((n) => n.startsWith("ffmpeg-"))
+      .sort()
+      .reverse();
+    for (const dir of dirs) {
+      const candidate = join(browsersDir, dir, binary);
+      if (existsSync(candidate)) return candidate;
+    }
+  } catch {
+    /* folder missing: fall back to system ffmpeg */
+  }
+  return "ffmpeg";
+}
 
 export const isProduction = process.env.NODE_ENV === "production";
 
@@ -73,7 +105,7 @@ export const config = {
   /** Local artifact directory when S3-compatible storage is not configured. */
   dataDir: process.env.DEMO_DATA_DIR || join(process.cwd(), "data"),
   /** ffmpeg binary used to encode MP4. */
-  ffmpegPath: process.env.FFMPEG_PATH || "ffmpeg",
+  ffmpegPath: resolveFfmpegPath(),
   /**
    * Test-only: use a local Chromium with an injected rrweb recorder instead of
    * Solari. Ignored in production. Never set this in a real deployment.
