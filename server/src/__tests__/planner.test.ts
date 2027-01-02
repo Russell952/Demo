@@ -57,8 +57,65 @@ const dashboardSnapshot = {
   elements: [
     { selector: "#quick-actions", tag: "button", text: "Quick Actions" },
     { selector: "#review-deliverables", tag: "a", text: "Review Deliverables" },
+    { selector: "#client-name", tag: "input", text: "" },
+    { selector: "#add-client", tag: "button", text: "Add client" },
+    { selector: "#project-name", tag: "input", text: "" },
+    { selector: "#project-client", tag: "select", text: "" },
+    { selector: "#show-board", tag: "button", text: "Show board" },
   ],
 };
+
+const rayernSnapshot = {
+  url: "https://app.rayern.com.ng/dashboard",
+  title: "Dashboard",
+  text: "Business overview\nSkip to main content",
+  elements: [
+    { selector: 'a[href="/clients"]', tag: "a", text: "Clients", href: "/clients" },
+    { selector: 'a[href="/projects"]', tag: "a", text: "Projects", href: "/projects" },
+    { selector: 'a[href="/tasks"]', tag: "a", text: "Tasks", href: "/tasks" },
+  ],
+};
+
+describe("planner targets come from the observed page", () => {
+  it("maps a text target to the observed sidebar selector and drops an invented View all link", () => {
+    const raw = [
+      { label: "Open Clients", action: "click", target: 'a[href="/clients"]', value: "", verify: "" },
+      { label: "Open Projects", action: "click", target: 'text="Projects"', value: "", verify: "" },
+      { label: "Open Tasks", action: "click", target: 'a[href="/tasks"]', value: "", verify: "" },
+      { label: "Wait", action: "wait", target: "page", value: "1000", verify: "" },
+      { label: "Scroll", action: "scroll", target: "page", value: "300", verify: "" },
+      {
+        label: "View all projects",
+        action: "click",
+        target: 'text="View all"',
+        value: "",
+        verify: "0 No projects yet",
+      },
+    ];
+    const steps = validatePlanSteps({ steps: raw }, rayernSnapshot);
+    expect(steps).toHaveLength(5);
+    expect(steps.some((s) => /view all/i.test(s.target) || /view all/i.test(s.label))).toBe(false);
+    const projectsStep = steps.find((s) => s.label === "Open Projects");
+    expect(projectsStep?.target).toBe('a[href="/projects"]');
+    const observed = new Set(rayernSnapshot.elements.map((e) => e.selector));
+    for (const step of steps) {
+      if (step.target === "page") continue;
+      expect(observed.has(step.target)).toBe(true);
+    }
+  });
+
+  it("does not keep an invented empty-state verify string", () => {
+    const raw = [
+      { label: "Open Clients", action: "click", target: 'a[href="/clients"]', value: "", verify: "0 No projects yet" },
+      { label: "Open Projects", action: "click", target: 'a[href="/projects"]', value: "", verify: "" },
+      { label: "Open Tasks", action: "click", target: 'a[href="/tasks"]', value: "", verify: "" },
+      { label: "Wait", action: "wait", target: "page", value: "1000", verify: "" },
+      { label: "Scroll", action: "scroll", target: "page", value: "300", verify: "" },
+    ];
+    const steps = validatePlanSteps({ steps: raw }, rayernSnapshot);
+    expect(steps[0].verify).toBeNull();
+  });
+});
 
 describe("validatePlanSteps verify check against the snapshot", () => {
   it("repairs verify text that is not quoted exactly or not present in the snapshot", () => {

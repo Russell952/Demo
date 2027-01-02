@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Page } from "patchright-core";
 import type { DemoStep } from "@demo/shared";
-import { normalizeVisibleText, requireStepTarget, verifyStep } from "../demo/runner.js";
+import {
+  normalizeVisibleText,
+  requireStepTarget,
+  resolveTarget,
+  verifyStep,
+  waitForClickTargetOrSkip,
+} from "../demo/runner.js";
 
 const before = { url: "https://app.rayern.com.ng/dashboard", text: "", scrollY: 0, dialogs: 0 };
 
@@ -128,5 +134,109 @@ describe("verifyStep text check", () => {
     expect(result.ok).toBe(false);
     expect(result.note).toContain('Expected element "#quick-actions" did not appear on the page.');
     expect(result.note).toContain("Quick Actions");
+  });
+
+  it("waits for a still-loading page instead of failing on the skip link", async () => {
+    const startedAt = Date.now();
+    const loadedText = "Projects\nNo projects yet";
+    const page = {
+      url: () => "https://app.rayern.com.ng/projects",
+      waitForLoadState: async () => undefined,
+      locator: () => ({
+        innerText: async () => (Date.now() - startedAt < 60 ? "Skip to main content" : loadedText),
+        count: async () => 0,
+        first: () => ({ isVisible: async () => false }),
+      }),
+      evaluate: async (arg: unknown) => {
+        if (typeof arg === "string") return undefined;
+        return {
+          url: "https://app.rayern.com.ng/projects",
+          title: "Projects",
+          text: Date.now() - startedAt < 60 ? "Skip to main content" : loadedText,
+          elements: [],
+        };
+      },
+    } as unknown as Page;
+    const result = await verifyStep(page, makeStep({ verify: "No projects yet" }), before, { waitMs: 1_500 });
+    expect(result.ok).toBe(true);
+    expect(result.note).toContain("Verified");
+  });
+});
+
+/** Fake page with visible controls and forgiving text/role lookup. */
+function makeControlPage(opts: {
+  controls?: Array<{ text: string; ariaLabel?: string }>;
+  exactTextFound?: boolean;
+  partialTextFound?: boolean;
+  roleFound?: boolean;
+  bodyText?: string;
+}) {
+  const makeLoc = (text: string, ariaLabel?: string, visible = true) => ({
+    isVisible: async () => visible,
+    innerText: async () => text,
+    getAttribute: async (name: string) => (name === "aria-label" ? ariaLabel ?? null : null),
+    click: async () => undefined,
+  });
+  const controls = (opts.controls ?? []).map((c) => makeLoc(c.text, c.ariaLabel));
+  const list = (items: ReturnType<typeof makeLoc>[]) => ({
+    count: async () => items.length,
+    nth: (i: number) => items[i] ?? makeLoc("", undefined, false),
+    first: () => items[0] ?? makeLoc("", undefined, false),
+  });
+  const empty = list([]);
+  const page = {
+    url: () => "https://app.rayern.com.ng/dashboard",
+    waitForLoadState: async () => undefined,
+    getByText: (arg: RegExp | string) => {
+      if (arg instanceof RegExp) return opts.exactTextFound ? list([makeLoc("Exact match")]) : empty;
+      return opts.partialTextFound ? list([makeLoc("Partial match")]) : empty;
+    },
+    getByRole: () => (opts.roleFound ? list([makeLoc("Role match")]) : empty),
+    locator: (selector: string) => {
+      if (selector === "body") return { innerText: async () => opts.bodyText ?? "Projects dashboard with plenty of real content" };
+      if (selector.startsWith("a, button")) return list(controls);
+      return empty;
+    },
+    evaluate: async () => null,
+  };
+  return page as unknown as Page;
+}
+
+describe("resolveTarget falls back when the exact text is missing", () => {
+  it("uses a case-insensitive partial text match when the exact text is absent", async () => {
+    const page = makeControlPage({ exactTextFound: false, partialTextFound: true });
+    const found = await resolveTarget(page, 'text="Projects"');
+    expect(found).not.toBeNull();
+    expect(await found!.innerText()).toBe("Partial match");
+  });
+
+  it("uses role + name when no text matches", async () => {
+    const page = makeControlPage({ exactTextFound: false, partialTextFound: false, roleFound: true });
+    const found = await resolveTarget(page, 'text="View all"');
+    expect(found).not.toBeNull();
+    expect(await found!.innerText()).toBe("Role match");
+  });
+
+  it("uses the nearest visible link or button with that name as the last fallback", async () => {
+    const page = makeControlPage({ controls: [{ text: "Clients and Projects" }] });
+    const found = await resolveTarget(page, 'text="Projects"');
+    expect(found).not.toBeNull();
+    expect(await found!.innerText()).toBe("Clients and Projects");
+  });
+});
+
+describe("waitForClickTargetOrSkip", () => {
+  it("returns a soft skip note for a missing View all link instead of throwing", async () => {
+    const page = makeControlPage({ bodyText: "Business overview\nSome app content is here" });
+    const step = makeStep({ label: "View all projects", action: "click", target: 'text="View all"', value: null });
+    const note = await waitForClickTargetOrSkip(page, step, 20);
+    expect(note).toContain('Skipped: could not find "text="View all""');
+    expect(note).toContain('The page shows "Business overview".');
+  });
+
+  it("returns null when the click target is present", async () => {
+    const page = makeControlPage({ controls: [{ text: "Projects" }] });
+    const step = makeStep({ label: "Open Projects", action: "click", target: 'text="Projects"', value: null });
+    await expect(waitForClickTargetOrSkip(page, step, 20)).resolves.toBeNull();
   });
 });
